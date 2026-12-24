@@ -157,6 +157,7 @@ export function HostStage({
     ) => {
       if (!canControl) return;
       setBusy(true);
+      setError("");
       try {
         const res = await fetch(`/api/rooms/${pin}/control`, {
           method: "POST",
@@ -392,6 +393,34 @@ export function HostStage({
             secondsLeft={secondsLeft}
             sendControl={sendControl}
           />
+        ) : null}
+
+        {(state.status === "question" || state.status === "reveal") && !q ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center">
+            <div className="max-w-md rounded-2xl glass-amber-card border border-no/45 p-6 space-y-3">
+              <p className="font-display text-xl font-bold text-ivory">
+                Question could not be loaded
+              </p>
+              <p className="text-sm text-champagne/80">
+                This quiz may have no saved questions or the question index is out of range.
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void sendControl("finish")}
+                  className="h-10 px-4 rounded-xl bg-card border border-gold/30 text-ivory text-xs font-display font-semibold cursor-pointer"
+                >
+                  End room
+                </button>
+                <Link
+                  href="/builder"
+                  className="h-10 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center"
+                >
+                  Open quiz studio
+                </Link>
+              </div>
+            </div>
+          </div>
         ) : null}
 
         {state.status === "leaderboard" ? (

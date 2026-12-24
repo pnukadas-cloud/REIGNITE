@@ -174,6 +174,16 @@ export async function POST(
     return NextResponse.json({ ok: true, state });
   } catch (err) {
     console.error("POST /api/rooms/[pin]/control error:", err);
+    const message = err instanceof Error ? err.message : "";
+    if (message.includes("DATABASE_URL is missing")) {
+      return NextResponse.json(
+        {
+          error:
+            "Database is not configured (DATABASE_URL is missing in Vercel environment variables). Connect Neon Postgres and redeploy.",
+        },
+        { status: 500 }
+      );
+    }
     return NextResponse.json(
       { error: "Failed to execute host action." },
       { status: 500 }

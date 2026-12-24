@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getHostSession } from "@/lib/auth";
-import { getSql } from "@/lib/db";
+import { ensureDatabase, getSql } from "@/lib/db";
 import { getRoomState } from "@/lib/game";
 
 export async function GET(
@@ -8,6 +8,7 @@ export async function GET(
   ctx: { params: Promise<{ pin: string }> }
 ) {
   try {
+    await ensureDatabase();
     const { pin } = await ctx.params;
     const url = new URL(req.url);
     const playerId = url.searchParams.get("playerId");
