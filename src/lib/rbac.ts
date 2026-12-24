@@ -86,7 +86,6 @@ export function getTopNavItems(session: RoleSession): NavItem[] {
         href: "/#scheduled-lineup",
       });
     }
-    items.push({ id: "checkin", label: "Check-in Desk", href: "/checkin" });
     return items;
   }
 

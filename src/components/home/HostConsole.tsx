@@ -5,11 +5,14 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   Edit3,
   FileSpreadsheet,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import { QuizBannerSlot } from "../QuizBannerSlot";
@@ -39,6 +42,45 @@ export function HostConsole({
   const [showMascot, setShowMascot] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [hostError, setHostError] = useState("");
+  const [hostNotice, setHostNotice] = useState("");
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  async function handleResetLineup(mode: "end_live_rooms" | "restore_defaults") {
+    setResetting(true);
+    setHostError("");
+    setHostNotice("");
+    try {
+      const res = await fetch("/api/quizzes/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        endedRoomsCount?: number;
+        quizzes?: QuizSummary[];
+      };
+      if (!res.ok) {
+        if (res.status === 401) onSessionExpired();
+        throw new Error(data.error || "Could not reset lineup.");
+      }
+      if (Array.isArray(data.quizzes)) {
+        setQuizzes(data.quizzes);
+      }
+      router.refresh();
+      setResetOpen(false);
+      setHostNotice(
+        mode === "restore_defaults"
+          ? "Lineup reset to default starter quizzes."
+          : `Closed ${data.endedRoomsCount ?? 0} active room(s). Lineup reset.`
+      );
+    } catch (err) {
+      setHostError(err instanceof Error ? err.message : "Reset failed.");
+    } finally {
+      setResetting(false);
+    }
+  }
 
   async function handleLaunchHost() {
     if (!selectedQuizId) {
@@ -102,6 +144,19 @@ export function HostConsole({
                   </h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHostError("");
+                      setHostNotice("");
+                      setResetOpen(true);
+                    }}
+                    className={quietBtn}
+                    title="Reset lineup"
+                  >
+                    <RotateCcw className="w-4 h-4 text-gold" strokeWidth={1.5} />
+                    <span>Reset lineup</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => void refreshQuizzes()}
@@ -254,7 +309,63 @@ export function HostConsole({
                 </button>
               </div>
 
+  { hostNotice ? <p className="mt-3 text-sm text-ok">{hostNotice}</p> : null }
   { hostError ? <p className="mt-3 text-sm text-no">{hostError}</p> : null }
+
+  {resetOpen ? (
+    <div
+      className="fixed inset-0 z-50 bg-void/80 backdrop-blur-md flex items-center justify-center p-4"
+      onClick={() => !resetting && setResetOpen(false)}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl glass-amber-card border border-ivory/15 p-6 space-y-4 animate-pop-in"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gold/18 border border-gold/45 text-gold flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-display font-bold text-lg text-ivory">
+              Reset quiz lineup
+            </h3>
+            <p className="text-sm text-champagne/80 mt-1 leading-relaxed">
+              Choose whether to only close stuck live rooms or restore the default starter quizzes.
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-1">
+          <button
+            type="button"
+            disabled={resetting}
+            onClick={() => void handleResetLineup("end_live_rooms")}
+            className="w-full h-11 px-4 rounded-xl btn-amber-pill text-well text-sm font-display font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            {resetting ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+            <span>End live rooms &amp; reset status</span>
+          </button>
+          <button
+            type="button"
+            disabled={resetting}
+            onClick={() => void handleResetLineup("restore_defaults")}
+            className="w-full h-11 px-4 rounded-xl bg-no/12 border border-no/45 hover:bg-no/22 text-no text-sm font-display font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            {resetting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+            <span>Clear custom quizzes &amp; restore defaults</span>
+          </button>
+          <button
+            type="button"
+            disabled={resetting}
+            onClick={() => setResetOpen(false)}
+            className="w-full h-10 px-4 rounded-xl bg-void border border-ivory/15 text-champagne hover:text-ivory text-sm font-display font-semibold cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null}
             </>
   );
 }
