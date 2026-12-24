@@ -4,10 +4,11 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Lock } from "lucide-react";
-import { BrandMark } from "./BrandMark";
+import { RoleHeader } from "./RoleHeader";
 import { HostLoginForm } from "./HostLoginForm";
 import { QuizBuilder } from "./QuizBuilder";
 import { StageBackdrop } from "./StageBackdrop";
+import { STUDENT_SESSION } from "@/lib/rbac";
 
 export function StudioAccessGate({
   initialHostEmail,
@@ -19,21 +20,13 @@ export function StudioAccessGate({
 
   if (!hostEmail) {
     return (
-      <div className="min-h-screen flex flex-col justify-between bg-deep px-4 sm:px-5 py-8 relative isolate overflow-hidden">
+      <div className="min-h-screen flex flex-col justify-between bg-deep relative isolate overflow-hidden">
         <StageBackdrop compact waves="hero" />
 
-        <div className="relative z-10 page-wrap flex items-center justify-between">
-          <BrandMark compact />
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium text-champagne hover:text-ivory transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to home</span>
-          </Link>
-        </div>
+        <RoleHeader session={STUDENT_SESSION} compact />
 
-        <div className="relative z-10 max-w-md w-full mx-auto rounded-2xl glass-amber-card border border-ivory/10 p-6 sm:p-8 space-y-5 animate-fade-up my-6">
+        <div className="relative z-10 px-4 sm:px-5 py-6 flex-1 flex items-center justify-center">
+        <div className="max-w-md w-full mx-auto rounded-2xl glass-amber-card border border-ivory/10 p-6 sm:p-8 space-y-5 animate-fade-up">
           <div className="text-center space-y-2">
             <div className="w-11 h-11 rounded-xl bg-gold/14 border border-gold/40 flex items-center justify-center mx-auto">
               <Lock className="w-5 h-5 text-gold" />
@@ -57,8 +50,9 @@ export function StudioAccessGate({
             }}
           />
         </div>
+        </div>
 
-        <footer className="relative z-10 text-center font-mono text-xs text-champagne/60">
+        <footer className="relative z-10 text-center font-mono text-xs text-champagne/60 pb-6">
           REIGNITE · IEEE Computer Society × GITAM School of CSE
         </footer>
       </div>

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import { getEventAdminSession } from "@/lib/event-auth";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +28,7 @@ export async function PATCH(
       );
     }
 
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
 
     const teamCheck = await sql`SELECT id, name, color_name, color_hex, table_location FROM teams WHERE id = ${teamId}`;
@@ -38,9 +38,12 @@ export async function PATCH(
 
     const updated = await sql`
       UPDATE attendees
-      SET team_id = ${teamId}
+      SET
+        team_id = ${teamId},
+        attendance_status = 'present',
+        marked_present_at = COALESCE(marked_present_at, NOW())
       WHERE id = ${id}
-      RETURNING id, name, reg_number, year, branch, team_id, created_at
+      RETURNING id, name, reg_number, year, branch, attendance_status, team_id, created_at, marked_present_at
     `;
 
     if (updated.length === 0) {
@@ -57,12 +60,16 @@ export async function PATCH(
         regNumber: String(row.reg_number),
         year: String(row.year),
         branch: String(row.branch),
+        attendanceStatus: "present",
         teamId: String(team.id),
         teamName: String(team.name),
         teamColorName: String(team.color_name),
         teamColorHex: String(team.color_hex),
         tableLocation: String(team.table_location ?? ""),
         createdAt: new Date(String(row.created_at)).toISOString(),
+        markedPresentAt: row.marked_present_at
+          ? new Date(String(row.marked_present_at)).toISOString()
+          : null,
       },
     });
   } catch (err) {
@@ -88,7 +95,7 @@ export async function DELETE(
 
   try {
     const { id } = await ctx.params;
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
 
     const deleted = await sql`

@@ -14,7 +14,8 @@ import {
   ShieldCheck,
   Upload,
 } from "lucide-react";
-import { BrandMark } from "./BrandMark";
+import { RoleHeader } from "./RoleHeader";
+import { HOST_ADMIN_PERMISSIONS } from "@/lib/rbac";
 import { StageBackdrop } from "./StageBackdrop";
 
 import { parseQuizSpreadsheet } from "@/lib/xlsx-quiz";
@@ -245,18 +246,31 @@ export function QuizBuilder({
     <div className="min-h-screen flex flex-col bg-deep text-ivory relative isolate overflow-hidden">
       <StageBackdrop compact waves="mesh" />
 
-      <header className="relative z-20 border-b border-ivory/10 bg-deep/80 sticky top-0 px-4 sm:px-8 h-18 flex items-center justify-between gap-3">
-        <BrandMark compact />
+      <RoleHeader
+        session={{
+          role: "admin",
+          authMethod: "host",
+          email: hostEmail ?? null,
+          permissions: HOST_ADMIN_PERMISSIONS,
+        }}
+        compact
+        onAuthChange={(nextRole) => {
+          if (nextRole === "student") {
+            onLogout?.();
+          }
+        }}
+      />
+
+      <div className="relative z-20 border-b border-ivory/10 bg-deep/80 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-raised border border-edge text-xs text-champagne">
+          <span className="font-medium text-ivory tabular-nums">{questions.length}</span>
+          <span>questions</span>
+          <span className="text-champagne/60">·</span>
+          <Clock className="w-3.5 h-3.5 text-gold" />
+          <span className="tabular-nums">~{estMinutes}m</span>
+        </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5">
-          <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-raised border border-edge text-xs text-champagne mr-1">
-            <span className="font-medium text-ivory tabular-nums">{questions.length}</span>
-            <span>questions</span>
-            <span className="text-champagne/60">·</span>
-            <Clock className="w-3.5 h-3.5 text-gold" />
-            <span className="tabular-nums">~{estMinutes}m</span>
-          </div>
-
           <label className="px-3 py-2 rounded-xl bg-raised border border-edge hover:border-gold/70 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors">
             <Upload className="w-3.5 h-3.5 text-gold" />
             <span className="hidden md:inline">JSON</span>
@@ -293,22 +307,8 @@ export function QuizBuilder({
             <Play className="w-4 h-4 fill-current" />
             <span>Save &amp; Host</span>
           </button>
-          {hostEmail ? (
-            <button
-              type="button"
-              onClick={async () => {
-                await fetch("/api/auth/logout", { method: "POST" });
-                onLogout?.();
-                router.refresh();
-              }}
-              className="p-2 rounded-xl bg-raised border border-edge hover:border-no/70 text-champagne hover:text-no transition-colors cursor-pointer"
-              title={`Sign out (${hostEmail})`}
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          ) : null}
         </div>
-      </header>
+      </div>
 
       <main className="relative z-10 page-wrap py-8 space-y-6 animate-fade-up">
         <div className="flex flex-wrap items-center justify-between gap-3">

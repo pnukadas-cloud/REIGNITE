@@ -6,6 +6,8 @@ import QRCode from "qrcode";
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   Database,
   Download,
@@ -22,17 +24,27 @@ import {
   Trash2,
   Trophy,
   Undo2,
+  UserCheck,
   Users,
+  UserX,
   X,
 } from "lucide-react";
-import { BrandMark } from "@/components/BrandMark";
+import { RoleHeader } from "@/components/RoleHeader";
 import { StageBackdrop } from "@/components/StageBackdrop";
 import {
+  HOST_ADMIN_PERMISSIONS,
+  PIN_ADMIN_PERMISSIONS,
+  type RoleSession,
+} from "@/lib/rbac";
+import {
+  DEFAULT_MAX_TEAM_SIZE,
   TEAM_COLOR_PRESETS,
+  type AttendanceStatus,
   type EventOverviewPayload,
 } from "@/lib/event-types";
 
 type TabId = "teams" | "scores" | "settings";
+type StatusFilter = "all" | AttendanceStatus;
 type ResetAction =
   | "clear_attendees"
   | "reset_scores"
@@ -54,7 +66,7 @@ const RESET_META: Record<
   seed_sample: {
     title: "Seed 12 sample attendees?",
     description:
-      "Adds 12 demo students across Years and Branches using the real stratified round-robin assignment so you can verify balance before the event.",
+      "Adds 12 demo students across Years and Branches and assigns them using the diversity-first random engine (respecting max team size).",
     confirmLabel: "Seed sample data",
     danger: false,
   },
@@ -83,11 +95,24 @@ const RESET_META: Record<
 
 export function EventAdminDashboard({
   initialOverview,
+  roleSession,
+  pinEnabled = false,
   onLogout,
 }: {
   initialOverview: EventOverviewPayload | null;
+  roleSession?: RoleSession;
+  pinEnabled?: boolean;
   onLogout: () => void;
 }) {
+  const effectiveSession: RoleSession = roleSession ?? {
+    role: "admin",
+    authMethod: initialOverview?.authMode ?? "host",
+    email: initialOverview?.hostEmail ?? null,
+    permissions:
+      initialOverview?.authMode === "pin"
+        ? PIN_ADMIN_PERMISSIONS
+        : HOST_ADMIN_PERMISSIONS,
+  };
   const [overview, setOverview] = useState<EventOverviewPayload | null>(
     initialOverview
   );
@@ -99,9 +124,12 @@ export function EventAdminDashboard({
     text: string;
   } | null>(null);
 
-  // Attendee filters
+  // Attendee filters & actions
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [teamFilter, setTeamFilter] = useState("all");
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const [approvingAll, setApprovingAll] = useState(false);
   const [reassigningId, setReassigningId] = useState<string | null>(null);
   const [deletingAttendeeId, setDeletingAttendeeId] = useState<string | null>(
     null
@@ -112,6 +140,15 @@ export function EventAdminDashboard({
   const [customDeltas, setCustomDeltas] = useState<Record<string, string>>({});
   const [scoringTeamId, setScoringTeamId] = useState<string | null>(null);
   const [undoingLogId, setUndoingLogId] = useState<string | null>(null);
+
+  // Workflow settings state
+  const [draftMaxSize, setDraftMaxSize] = useState<number>(
+    initialOverview?.settings.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE
+  );
+  const [draftRequireAdmin, setDraftRequireAdmin] = useState<boolean>(
+    initialOverview?.settings.requireAdminAttendance ?? true
+  );
+  const [savingSettings, setSavingSettings] = useState(false);
 
   // Team settings state
   const [draftTeams, setDraftTeams] = useState<EditableTeam[]>(() =>
@@ -157,6 +194,8 @@ export function EventAdminDashboard({
           throw new Error(data.error || "Failed to load dashboard.");
         }
         setOverview(data);
+        setDraftMaxSize(data.settings.maxTeamSize);
+        setDraftRequireAdmin(data.settings.requireAdminAttendance);
         setDraftTeams((prev) =>
           prev.length === 0
             ? data.teams.map((t) => ({
@@ -207,6 +246,9 @@ export function EventAdminDashboard({
     const list = overview?.attendees ?? [];
     const q = search.trim().toLowerCase();
     return list.filter((a) => {
+      if (statusFilter !== "all" && a.attendanceStatus !== statusFilter) {
+        return false;
+      }
       if (teamFilter !== "all" && a.teamId !== teamFilter) return false;
       if (!q) return true;
       return (
@@ -214,10 +256,96 @@ export function EventAdminDashboard({
         a.regNumber.toLowerCase().includes(q) ||
         a.year.toLowerCase().includes(q) ||
         a.branch.toLowerCase().includes(q) ||
-        a.teamName.toLowerCase().includes(q)
+        (a.teamName ?? "").toLowerCase().includes(q)
       );
     });
-  }, [overview?.attendees, search, teamFilter]);
+  }, [overview?.attendees, search, statusFilter, teamFilter]);
+
+  async function handleAttendanceAction(
+    attendeeId: string,
+    attendeeName: string,
+    action: "present" | "absent" | "pending"
+  ) {
+    setMarkingId(attendeeId);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/event/admin/attendance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attendeeId, action }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        overview?: EventOverviewPayload;
+        assignedTeam?: { name: string; colorName: string } | null;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Could not update attendance.");
+      }
+      if (data.overview) setOverview(data.overview);
+      else await loadOverview(true);
+
+      if (action === "present" && data.assignedTeam) {
+        showToast(
+          "ok",
+          `${attendeeName} marked Present → assigned to ${data.assignedTeam.name} (${data.assignedTeam.colorName}).`
+        );
+      } else if (action === "absent") {
+        showToast("ok", `${attendeeName} marked Absent.`);
+      } else {
+        showToast("ok", `${attendeeName} moved back to Pending.`);
+      }
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Attendance update failed."
+      );
+    } finally {
+      setMarkingId(null);
+    }
+  }
+
+  async function handleApproveAllPending() {
+    setApprovingAll(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/event/admin/attendance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "approve_all" }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        approvedCount?: number;
+        stoppedFull?: boolean;
+        overview?: EventOverviewPayload;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Could not approve pending attendees.");
+      }
+      if (data.overview) setOverview(data.overview);
+      else await loadOverview(true);
+
+      if (data.stoppedFull) {
+        showToast(
+          "error",
+          `Marked ${data.approvedCount ?? 0} present, then stopped because all teams reached max size (${overview?.settings.maxTeamSize ?? 8}). Add a team or raise Max Team Size in Settings & QR.`
+        );
+      } else {
+        showToast(
+          "ok",
+          `Marked ${data.approvedCount ?? 0} pending student${data.approvedCount === 1 ? "" : "s"} Present and assigned diverse teams.`
+        );
+      }
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Bulk approval failed."
+      );
+    } finally {
+      setApprovingAll(false);
+    }
+  }
 
   async function handleReassign(attendeeId: string, nextTeamId: string) {
     setReassigningId(attendeeId);
@@ -231,7 +359,7 @@ export function EventAdminDashboard({
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error || "Could not reassign attendee.");
       await loadOverview(true);
-      showToast("ok", "Attendee reassigned and team counts updated.");
+      showToast("ok", "Attendee moved and team counts updated.");
     } catch (err) {
       showToast(
         "error",
@@ -319,6 +447,38 @@ export function EventAdminDashboard({
     }
   }
 
+  async function handleSaveWorkflowSettings() {
+    setSavingSettings(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/event/admin/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          maxTeamSize: draftMaxSize,
+          requireAdminAttendance: draftRequireAdmin,
+        }),
+      });
+      const data = (await res.json()) as EventOverviewPayload & {
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Could not save workflow settings.");
+      }
+      setOverview(data);
+      setDraftMaxSize(data.settings.maxTeamSize);
+      setDraftRequireAdmin(data.settings.requireAdminAttendance);
+      showToast("ok", "Event workflow settings saved.");
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to save settings."
+      );
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
   async function handleSaveTeams() {
     setSavingTeams(true);
     setBanner(null);
@@ -356,7 +516,7 @@ export function EventAdminDashboard({
   }
 
   function addDraftTeam() {
-    if (draftTeams.length >= 16) return;
+    if (draftTeams.length >= 32) return;
     const idx = draftTeams.length;
     const preset = TEAM_COLOR_PRESETS[idx % TEAM_COLOR_PRESETS.length];
     const id = `team-${Date.now().toString(36)}-${idx}`;
@@ -403,7 +563,7 @@ export function EventAdminDashboard({
       showToast(
         "ok",
         pendingReset === "seed_sample"
-          ? "Seeded 12 sample attendees with balanced round-robin assignment."
+          ? "Seeded sample attendees with diverse random team assignment."
           : "Reset completed successfully."
       );
       setPendingReset(null);
@@ -435,47 +595,34 @@ export function EventAdminDashboard({
   }
 
   const teams = overview?.teams ?? [];
-  const totalAttendees = overview?.totalAttendees ?? 0;
+  const counts = overview?.counts ?? {
+    total: 0,
+    pending: 0,
+    present: 0,
+    absent: 0,
+  };
+  const maxTeamSize = overview?.settings.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE;
+  const requireAdmin = overview?.settings.requireAdminAttendance ?? true;
 
   return (
     <div className="min-h-screen flex flex-col bg-hall relative isolate overflow-x-clip">
       <StageBackdrop compact waves="subtle" />
 
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-gold/18 bg-hall/88 backdrop-blur-xl">
-        <div className="page-wrap h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <BrandMark compact />
-            <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-md bg-gold/12 border border-gold/30 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-gold">
-              Event Admin
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Link
-              href="/checkin"
-              target="_blank"
-              className="hidden sm:inline-flex h-9 px-3 rounded-lg bg-card border border-gold/22 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold items-center gap-1.5 transition-colors"
-            >
-              <QrCode className="w-3.5 h-3.5 text-gold" />
-              <span>Check-in</span>
-              <ExternalLink className="w-3 h-3 opacity-60" />
-            </Link>
-            <Link
-              href="/scoreboard"
-              target="_blank"
-              className="hidden sm:inline-flex h-9 px-3 rounded-lg bg-card border border-gold/22 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold items-center gap-1.5 transition-colors"
-            >
-              <Trophy className="w-3.5 h-3.5 text-gold" />
-              <span>Scoreboard</span>
-              <ExternalLink className="w-3 h-3 opacity-60" />
-            </Link>
+      <RoleHeader
+        session={effectiveSession}
+        pinEnabled={pinEnabled}
+        compact
+        onAuthChange={(nextRole) => {
+          if (nextRole === "student") onLogout();
+        }}
+        rightActions={
+          <div className="flex items-center gap-1.5">
             <a
               href="/api/event/admin/export"
               className="h-9 px-3 rounded-lg btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
+              <span className="hidden sm:inline">Export CSV</span>
             </a>
             <button
               type="button"
@@ -489,18 +636,9 @@ export function EventAdminDashboard({
                 className={`w-4 h-4 ${refreshing ? "animate-spin text-gold" : ""}`}
               />
             </button>
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="h-9 w-9 rounded-lg bg-card border border-gold/22 hover:border-no/60 text-champagne hover:text-no inline-flex items-center justify-center transition-colors cursor-pointer"
-              title="Sign out"
-              aria-label="Sign out"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
           </div>
-        </div>
-      </header>
+        }
+      />
 
       <main className="relative z-10 flex-1 page-wrap py-6 sm:py-8 space-y-6">
         {/* Top Summary + Tabs */}
@@ -510,17 +648,28 @@ export function EventAdminDashboard({
               REIGNITE Event Control
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ivory mt-1">
-              Check-in, Teams &amp; Scoreboard
+              Attendance, Teams &amp; Scoreboard
             </h1>
-            <p className="text-sm text-champagne/75 mt-1">
-              {totalAttendees} checked-in attendee
-              {totalAttendees === 1 ? "" : "s"} across {teams.length} team
-              {teams.length === 1 ? "" : "s"}
-              {overview?.authMode === "pin"
-                ? " · PIN session"
-                : overview?.hostEmail
-                  ? ` · ${overview.hostEmail}`
-                  : ""}
+            <p className="text-sm text-champagne/75 mt-1 flex flex-wrap items-center gap-2">
+              <span>
+                <strong className="text-gold">{counts.pending}</strong> pending
+              </span>
+              <span className="opacity-40">·</span>
+              <span>
+                <strong className="text-ok">{counts.present}</strong> present
+              </span>
+              <span className="opacity-40">·</span>
+              <span>
+                <strong className="text-no">{counts.absent}</strong> absent
+              </span>
+              <span className="opacity-40">·</span>
+              <span>
+                {teams.length} teams (max {maxTeamSize}/team)
+              </span>
+              <span className="opacity-40">·</span>
+              <span>
+                {requireAdmin ? "Admin gate ON" : "Auto-assign ON"}
+              </span>
             </p>
           </div>
 
@@ -535,7 +684,12 @@ export function EventAdminDashboard({
               }`}
             >
               <Users className="w-4 h-4" />
-              <span>Teams &amp; Members</span>
+              <span>Attendance &amp; Teams</span>
+              {counts.pending > 0 ? (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-gold text-well font-mono text-[10px] font-bold leading-none">
+                  {counts.pending}
+                </span>
+              ) : null}
             </button>
             <button
               type="button"
@@ -593,6 +747,47 @@ export function EventAdminDashboard({
           </div>
         ) : tab === "teams" ? (
           <div className="space-y-6">
+            {/* Pending Attendance Approval Bar */}
+            {counts.pending > 0 ? (
+              <section className="rounded-2xl bg-gold/10 border border-gold/45 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-gold/20 border border-gold/40 flex items-center justify-center shrink-0">
+                    <Clock className="w-5 h-5 text-gold" />
+                  </div>
+                  <div>
+                    <h2 className="font-display font-bold text-base sm:text-lg text-ivory">
+                      {counts.pending} student{counts.pending === 1 ? "" : "s"} waiting for attendance
+                    </h2>
+                    <p className="text-xs text-champagne/85 mt-0.5">
+                      Marking someone <strong className="text-ivory">Present</strong> automatically assigns a random diverse team (max {maxTeamSize} members).
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("pending")}
+                    className="h-10 px-3 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold cursor-pointer"
+                  >
+                    View pending
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approvingAll}
+                    onClick={() => void handleApproveAllPending()}
+                    className="h-10 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {approvingAll ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>Mark all present</span>
+                  </button>
+                </div>
+              </section>
+            ) : null}
+
             {/* Side-by-side Team Breakdown Cards */}
             <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {teams.map((team) => {
@@ -600,10 +795,13 @@ export function EventAdminDashboard({
                 const branchEntries = Object.entries(team.branchBreakdown).sort(
                   (a, b) => b[1] - a[1]
                 );
+                const isFull = team.memberCount >= maxTeamSize;
                 return (
                   <div
                     key={team.id}
-                    className="rounded-2xl glass-amber-card border border-ivory/10 overflow-hidden flex flex-col"
+                    className={`rounded-2xl glass-amber-card overflow-hidden flex flex-col border ${
+                      isFull ? "border-gold/55" : "border-ivory/10"
+                    }`}
                   >
                     <div
                       className="h-2 w-full"
@@ -629,11 +827,18 @@ export function EventAdminDashboard({
                           </p>
                         </div>
                         <div className="text-right shrink-0">
-                          <p className="font-mono text-xl font-extrabold text-ivory leading-none">
+                          <p
+                            className={`font-mono text-xl font-extrabold leading-none ${
+                              isFull ? "text-gold" : "text-ivory"
+                            }`}
+                          >
                             {team.memberCount}
+                            <span className="text-xs font-medium text-champagne/55">
+                              /{maxTeamSize}
+                            </span>
                           </p>
                           <p className="font-mono text-[10px] uppercase tracking-wider text-champagne/60">
-                            members
+                            {isFull ? "full" : "present"}
                           </p>
                         </div>
                       </div>
@@ -647,35 +852,13 @@ export function EventAdminDashboard({
                         </span>
                       </div>
 
-                      {/* Year mix */}
+                      {/* Department / Branch mix */}
                       <div className="space-y-1">
                         <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
-                          By Year
-                        </p>
-                        {yearEntries.length === 0 ? (
-                          <p className="text-xs text-champagne/40">No members yet</p>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {yearEntries.map(([yr, cnt]) => (
-                              <span
-                                key={yr}
-                                className="px-2 py-0.5 rounded-md bg-card border border-ivory/10 font-mono text-[11px] text-champagne"
-                              >
-                                {yr.replace(" Year", "")}:{" "}
-                                <strong className="text-ivory">{cnt}</strong>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Branch mix */}
-                      <div className="space-y-1">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
-                          By Branch
+                          By Branch (Diverse Mix)
                         </p>
                         {branchEntries.length === 0 ? (
-                          <p className="text-xs text-champagne/40">—</p>
+                          <p className="text-xs text-champagne/40">No members yet</p>
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
                             {branchEntries.map(([br, cnt]) => (
@@ -690,45 +873,94 @@ export function EventAdminDashboard({
                           </div>
                         )}
                       </div>
+
+                      {/* Year mix */}
+                      <div className="space-y-1">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
+                          By Year
+                        </p>
+                        {yearEntries.length === 0 ? (
+                          <p className="text-xs text-champagne/40">—</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {yearEntries.map(([yr, cnt]) => (
+                              <span
+                                key={yr}
+                                className="px-2 py-0.5 rounded-md bg-card border border-ivory/10 font-mono text-[11px] text-champagne"
+                              >
+                                {yr.replace(" Year", "")}:{" "}
+                                <strong className="text-ivory">{cnt}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </section>
 
-            {/* Searchable Attendee List with Manual Reassignment */}
+            {/* Attendance & Attendee List with Mark Present + Manual Reassignment */}
             <section className="rounded-2xl glass-amber-card border border-ivory/10 overflow-hidden">
-              <div className="p-4 sm:p-5 border-b border-ivory/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display font-bold text-lg text-ivory">
-                    Checked-in Attendees
-                  </h2>
-                  <p className="text-xs text-champagne/65">
-                    Showing {filteredAttendees.length} of {totalAttendees} students
-                  </p>
+              <div className="p-4 sm:p-5 border-b border-ivory/10 flex flex-col gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-lg text-ivory">
+                      Attendance Sheet &amp; Team Assignments
+                    </h2>
+                    <p className="text-xs text-champagne/65">
+                      Showing {filteredAttendees.length} of {counts.total} registrations
+                    </p>
+                  </div>
+
+                  {/* Status Filter Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        ["all", `All (${counts.total})`],
+                        ["pending", `Pending (${counts.pending})`],
+                        ["present", `Present (${counts.present})`],
+                        ["absent", `Absent (${counts.absent})`],
+                      ] as Array<[StatusFilter, string]>
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setStatusFilter(id)}
+                        className={`h-8 px-3 rounded-lg font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          statusFilter === id
+                            ? "bg-gold/20 border-gold/50 text-ivory"
+                            : "bg-void border-ivory/12 text-champagne/70 hover:text-ivory"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                  <div className="relative">
+                  <div className="relative flex-1">
                     <Search className="w-4 h-4 text-champagne/50 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
-                      placeholder="Search name, reg no, branch..."
+                      placeholder="Search name, reg no, branch, team..."
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      className="h-10 pl-9 pr-3 w-full sm:w-64 rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory placeholder:text-champagne/45"
+                      className="h-10 pl-9 pr-3 w-full rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory placeholder:text-champagne/45"
                     />
                   </div>
                   <select
                     aria-label="Filter by team"
                     value={teamFilter}
                     onChange={(e) => setTeamFilter(e.target.value)}
-                    className="h-10 px-3 rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
+                    className="h-10 px-3 rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory sm:w-56"
                   >
                     <option value="all">All teams</option>
                     {teams.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name} ({t.memberCount})
+                        {t.name} ({t.memberCount}/{maxTeamSize})
                       </option>
                     ))}
                   </select>
@@ -736,15 +968,15 @@ export function EventAdminDashboard({
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[760px]">
+                <table className="w-full text-left border-collapse min-w-[880px]">
                   <thead>
                     <tr className="border-b border-ivory/10 bg-void/50 font-mono text-[10px] uppercase tracking-[0.14em] text-champagne/65">
                       <th className="py-3 px-4">Student</th>
                       <th className="py-3 px-4">Reg No.</th>
-                      <th className="py-3 px-4">Year</th>
-                      <th className="py-3 px-4">Branch</th>
+                      <th className="py-3 px-4">Year / Branch</th>
+                      <th className="py-3 px-4">Attendance</th>
                       <th className="py-3 px-4">Assigned Team</th>
-                      <th className="py-3 px-4">Checked In</th>
+                      <th className="py-3 px-4">Registered</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -755,81 +987,161 @@ export function EventAdminDashboard({
                           colSpan={7}
                           className="py-10 text-center text-champagne/60"
                         >
-                          {totalAttendees === 0
+                          {counts.total === 0
                             ? "No students have checked in yet. Share the /checkin QR code or seed sample data from Settings & QR."
-                            : "No attendees match your search filter."}
+                            : "No attendees match your current filters."}
                         </td>
                       </tr>
                     ) : (
-                      filteredAttendees.map((att) => (
-                        <tr
-                          key={att.id}
-                          className="hover:bg-ivory/[0.03] transition-colors"
-                        >
-                          <td className="py-3 px-4 font-medium text-ivory">
-                            {att.name}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs text-champagne">
-                            {att.regNumber}
-                          </td>
-                          <td className="py-3 px-4 text-champagne/85">
-                            {att.year}
-                          </td>
-                          <td className="py-3 px-4 text-champagne/85">
-                            {att.branch}
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="inline-flex items-center gap-2">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: att.teamColorHex }}
-                              />
-                              <select
-                                aria-label={`Reassign ${att.name}`}
-                                value={att.teamId}
-                                disabled={reassigningId === att.id}
-                                onChange={(e) =>
-                                  void handleReassign(att.id, e.target.value)
-                                }
-                                className="h-8 px-2 rounded-lg bg-void border border-gold/25 hover:border-gold focus:border-gold focus:outline-none text-xs text-ivory disabled:opacity-50 cursor-pointer"
-                              >
-                                {teams.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.name} ({t.colorName})
-                                  </option>
-                                ))}
-                              </select>
-                              {reassigningId === att.id ? (
-                                <Loader2 className="w-3.5 h-3.5 text-gold animate-spin" />
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs text-champagne/65">
-                            {new Date(att.createdAt).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleDeleteAttendee(att.id, att.name)
-                              }
-                              disabled={deletingAttendeeId === att.id}
-                              className="h-8 w-8 rounded-lg border border-ivory/10 hover:border-no/60 text-champagne/55 hover:text-no inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
-                              title={`Remove ${att.name}`}
-                              aria-label={`Remove ${att.name}`}
-                            >
-                              {deletingAttendeeId === att.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      filteredAttendees.map((att) => {
+                        const busyMark = markingId === att.id;
+                        return (
+                          <tr
+                            key={att.id}
+                            className={`transition-colors ${
+                              att.attendanceStatus === "pending"
+                                ? "bg-gold/[0.04] hover:bg-gold/[0.08]"
+                                : "hover:bg-ivory/[0.03]"
+                            }`}
+                          >
+                            <td className="py-3 px-4 font-medium text-ivory">
+                              {att.name}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-champagne">
+                              {att.regNumber}
+                            </td>
+                            <td className="py-3 px-4 text-champagne/85 text-xs">
+                              <span className="text-ivory font-medium">
+                                {att.branch}
+                              </span>
+                              <span className="block text-champagne/60">
+                                {att.year}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              {att.attendanceStatus === "present" ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ok/14 border border-ok/40 font-mono text-[11px] font-bold text-ok">
+                                  <UserCheck className="w-3 h-3" />
+                                  Present
+                                </span>
+                              ) : att.attendanceStatus === "pending" ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gold/15 border border-gold/40 font-mono text-[11px] font-bold text-gold">
+                                  <Clock className="w-3 h-3" />
+                                  Pending
+                                </span>
                               ) : (
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-no/14 border border-no/40 font-mono text-[11px] font-bold text-no">
+                                  <UserX className="w-3 h-3" />
+                                  Absent
+                                </span>
                               )}
-                            </button>
-                          </td>
-                        </tr>
-                      ))
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="inline-flex items-center gap-2">
+                                {att.teamColorHex ? (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{
+                                      backgroundColor: att.teamColorHex,
+                                    }}
+                                  />
+                                ) : null}
+                                <select
+                                  aria-label={`Assign or move ${att.name}`}
+                                  value={att.teamId ?? ""}
+                                  disabled={reassigningId === att.id}
+                                  onChange={(e) => {
+                                    if (e.target.value) {
+                                      void handleReassign(
+                                        att.id,
+                                        e.target.value
+                                      );
+                                    }
+                                  }}
+                                  className="h-8 px-2 rounded-lg bg-void border border-gold/25 hover:border-gold focus:border-gold focus:outline-none text-xs text-ivory disabled:opacity-50 cursor-pointer"
+                                >
+                                  {!att.teamId ? (
+                                    <option value="">Unassigned</option>
+                                  ) : null}
+                                  {teams.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.name} ({t.colorName}) · {t.memberCount}
+                                      /{maxTeamSize}
+                                    </option>
+                                  ))}
+                                </select>
+                                {reassigningId === att.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 text-gold animate-spin" />
+                                ) : null}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-champagne/65">
+                              {new Date(att.createdAt).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {att.attendanceStatus !== "present" ? (
+                                  <button
+                                    type="button"
+                                    disabled={busyMark}
+                                    onClick={() =>
+                                      void handleAttendanceAction(
+                                        att.id,
+                                        att.name,
+                                        "present"
+                                      )
+                                    }
+                                    className="h-8 px-2.5 rounded-lg btn-amber-pill text-well font-display font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {busyMark ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Check className="w-3 h-3" />
+                                    )}
+                                    <span>Present</span>
+                                  </button>
+                                ) : null}
+                                {att.attendanceStatus !== "absent" ? (
+                                  <button
+                                    type="button"
+                                    disabled={busyMark}
+                                    onClick={() =>
+                                      void handleAttendanceAction(
+                                        att.id,
+                                        att.name,
+                                        "absent"
+                                      )
+                                    }
+                                    className="h-8 px-2 rounded-lg bg-void border border-ivory/15 hover:border-no/60 text-champagne/70 hover:text-no font-mono text-[11px] cursor-pointer disabled:opacity-45"
+                                    title="Mark absent"
+                                  >
+                                    Absent
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDeleteAttendee(att.id, att.name)
+                                  }
+                                  disabled={deletingAttendeeId === att.id}
+                                  className="h-8 w-8 rounded-lg border border-ivory/10 hover:border-no/60 text-champagne/55 hover:text-no inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                                  title={`Remove ${att.name}`}
+                                  aria-label={`Remove ${att.name}`}
+                                >
+                                  {deletingAttendeeId === att.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1015,212 +1327,303 @@ export function EventAdminDashboard({
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-            {/* Organiser Team Configuration */}
-            <section className="xl:col-span-2 rounded-2xl glass-amber-card border border-ivory/10 p-5 sm:p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display font-bold text-xl text-ivory">
-                    Team Settings
-                  </h2>
-                  <p className="text-xs text-champagne/70 mt-0.5">
-                    Configure team count (2–16), names, colours, and table locations.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
+            {/* Left 2 Columns: Workflow Rules + Editable Team Settings */}
+            <div className="xl:col-span-2 space-y-6">
+              {/* Workflow & Team Cap Settings */}
+              <section className="rounded-2xl glass-amber-card border border-ivory/10 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-xl text-ivory">
+                      Assignment Rules &amp; Workflow
+                    </h2>
+                    <p className="text-xs text-champagne/70 mt-0.5">
+                      Control the attendance gate, max team size, and cross-department diversity.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={addDraftTeam}
-                    disabled={draftTeams.length >= 16}
-                    className="h-9 px-3 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                    onClick={() => void handleSaveWorkflowSettings()}
+                    disabled={savingSettings}
+                    className="h-9 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 self-start sm:self-auto"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add team</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveTeams()}
-                    disabled={savingTeams}
-                    className="h-9 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {savingTeams ? (
+                    {savingSettings ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Save className="w-3.5 h-3.5" />
                     )}
-                    <span>Save settings</span>
+                    <span>Save rules</span>
                   </button>
                 </div>
-              </div>
 
-              <div className="space-y-3">
-                {draftTeams.map((t, idx) => (
-                  <div
-                    key={t.id}
-                    className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-4 h-4 rounded-full border border-ivory/25"
-                          style={{ backgroundColor: t.colorHex }}
-                        />
-                        <span className="font-mono text-xs font-semibold text-gold">
-                          Team #{idx + 1}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removeDraftTeam(idx)}
-                        className="h-8 px-2 rounded-lg text-champagne/55 hover:text-no text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Remove</span>
-                      </button>
-                    </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-2">
+                    <label
+                      htmlFor="max-team-size"
+                      className="block font-mono text-[10px] uppercase tracking-wider text-champagne/75"
+                    >
+                      Max Team Size
+                    </label>
+                    <input
+                      id="max-team-size"
+                      type="number"
+                      min={2}
+                      max={50}
+                      value={draftMaxSize}
+                      onChange={(e) =>
+                        setDraftMaxSize(
+                          Math.max(2, Math.min(50, Number(e.target.value) || 8))
+                        )
+                      }
+                      className="w-full h-10 px-3 rounded-lg bg-card border border-gold/25 focus:border-gold focus:outline-none font-mono text-base text-ivory"
+                    />
+                    <p className="text-[11px] text-champagne/60">
+                      Default is 8. Smaller teams are allowed whenever total attendees aren&apos;t divisible evenly.
+                    </p>
+                  </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div>
-                        <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
-                          Team Name
-                        </label>
-                        <input
-                          type="text"
-                          value={t.name}
-                          onChange={(e) =>
-                            setDraftTeams((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, name: e.target.value }
-                                  : item
-                              )
-                            )
-                          }
-                          className="w-full h-10 px-3 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
-                        />
-                      </div>
+                  <div className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-2">
+                    <span className="block font-mono text-[10px] uppercase tracking-wider text-champagne/75">
+                      Admin Attendance Gate
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDraftRequireAdmin((v) => !v)}
+                      className={`w-full h-10 px-3 rounded-lg border font-display text-sm font-semibold inline-flex items-center justify-between cursor-pointer transition-colors ${
+                        draftRequireAdmin
+                          ? "bg-gold/18 border-gold/55 text-ivory"
+                          : "bg-card border-ivory/15 text-champagne"
+                      }`}
+                    >
+                      <span>
+                        {draftRequireAdmin
+                          ? "ON · Admin marks Present first"
+                          : "OFF · Instant team on scan"}
+                      </span>
+                      <span
+                        className={`w-3 h-3 rounded-full ${
+                          draftRequireAdmin ? "bg-ok" : "bg-champagne/40"
+                        }`}
+                      />
+                    </button>
+                    <p className="text-[11px] text-champagne/60">
+                      Both modes avoid duplicates and assign random diverse teams (no same-department clustering).
+                    </p>
+                  </div>
+                </div>
+              </section>
 
-                      <div>
-                        <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
-                          Colour Label
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Blue"
-                          value={t.colorName}
-                          onChange={(e) =>
-                            setDraftTeams((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, colorName: e.target.value }
-                                  : item
-                              )
-                            )
-                          }
-                          className="w-full h-10 px-3 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
-                        />
-                      </div>
+              {/* Organiser Team Configuration */}
+              <section className="rounded-2xl glass-amber-card border border-ivory/10 p-5 sm:p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-xl text-ivory">
+                      Team Settings (Editable)
+                    </h2>
+                    <p className="text-xs text-champagne/70 mt-0.5">
+                      Configure team count (2–32), names, colours, and table locations anytime.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={addDraftTeam}
+                      disabled={draftTeams.length >= 32}
+                      className="h-9 px-3 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add team</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveTeams()}
+                      disabled={savingTeams}
+                      className="h-9 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {savingTeams ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      <span>Save teams</span>
+                    </button>
+                  </div>
+                </div>
 
-                      <div>
-                        <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
-                          Colour Hex
-                        </label>
+                <div className="space-y-3">
+                  {draftTeams.map((t, idx) => (
+                    <div
+                      key={t.id}
+                      className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <input
-                            type="color"
-                            value={t.colorHex}
-                            onChange={(e) =>
-                              setDraftTeams((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx
-                                    ? {
-                                        ...item,
-                                        colorHex: e.target.value.toUpperCase(),
-                                      }
-                                    : item
-                                )
-                              )
-                            }
-                            className="h-10 w-10 rounded-lg bg-card border border-gold/22 p-0.5 cursor-pointer shrink-0"
-                            aria-label={`Pick colour for ${t.name}`}
+                          <span
+                            className="w-4 h-4 rounded-full border border-ivory/25"
+                            style={{ backgroundColor: t.colorHex }}
                           />
+                          <span className="font-mono text-xs font-semibold text-gold">
+                            Team #{idx + 1}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeDraftTeam(idx)}
+                          className="h-8 px-2 rounded-lg text-champagne/55 hover:text-no text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
+                            Team Name
+                          </label>
                           <input
                             type="text"
-                            value={t.colorHex}
+                            value={t.name}
+                            onChange={(e) =>
+                              setDraftTeams((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, name: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="w-full h-10 px-3 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
+                            Colour Label
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Blue"
+                            value={t.colorName}
+                            onChange={(e) =>
+                              setDraftTeams((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, colorName: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="w-full h-10 px-3 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
+                            Colour Hex
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="color"
+                              value={t.colorHex}
+                              onChange={(e) =>
+                                setDraftTeams((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          colorHex:
+                                            e.target.value.toUpperCase(),
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="h-10 w-10 rounded-lg bg-card border border-gold/22 p-0.5 cursor-pointer shrink-0"
+                              aria-label={`Pick colour for ${t.name}`}
+                            />
+                            <input
+                              type="text"
+                              value={t.colorHex}
+                              onChange={(e) =>
+                                setDraftTeams((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          colorHex:
+                                            e.target.value.toUpperCase(),
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full h-10 px-2.5 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none font-mono text-xs text-ivory"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
+                            Table / Location
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Table A · Left"
+                            value={t.tableLocation}
                             onChange={(e) =>
                               setDraftTeams((prev) =>
                                 prev.map((item, i) =>
                                   i === idx
                                     ? {
                                         ...item,
-                                        colorHex: e.target.value.toUpperCase(),
+                                        tableLocation: e.target.value,
                                       }
                                     : item
                                 )
                               )
                             }
-                            className="w-full h-10 px-2.5 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none font-mono text-xs text-ivory"
+                            className="w-full h-10 px-3 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
                           />
                         </div>
                       </div>
 
-                      <div>
-                        <label className="block font-mono text-[10px] uppercase tracking-wider text-champagne/60 mb-1">
-                          Table / Location
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Table A · Left"
-                          value={t.tableLocation}
-                          onChange={(e) =>
-                            setDraftTeams((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, tableLocation: e.target.value }
-                                  : item
+                      {/* Quick colour swatches */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-champagne/50 mr-1">
+                          Presets:
+                        </span>
+                        {TEAM_COLOR_PRESETS.map((p) => (
+                          <button
+                            key={p.hex}
+                            type="button"
+                            onClick={() =>
+                              setDraftTeams((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        colorName: p.name,
+                                        colorHex: p.hex,
+                                      }
+                                    : item
+                                )
                               )
-                            )
-                          }
-                          className="w-full h-10 px-3 rounded-lg bg-card border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory"
-                        />
+                            }
+                            className="h-6 px-2 rounded-full border border-ivory/15 hover:border-ivory/50 inline-flex items-center gap-1 text-[10px] font-mono text-champagne cursor-pointer"
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: p.hex }}
+                            />
+                            {p.name}
+                          </button>
+                        ))}
                       </div>
                     </div>
-
-                    {/* Quick colour swatches */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-champagne/50 mr-1">
-                        Presets:
-                      </span>
-                      {TEAM_COLOR_PRESETS.map((p) => (
-                        <button
-                          key={p.hex}
-                          type="button"
-                          onClick={() =>
-                            setDraftTeams((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      ...item,
-                                      colorName: p.name,
-                                      colorHex: p.hex,
-                                    }
-                                  : item
-                              )
-                            )
-                          }
-                          className="h-6 px-2 rounded-full border border-ivory/15 hover:border-ivory/50 inline-flex items-center gap-1 text-[10px] font-mono text-champagne cursor-pointer"
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-full"
-                            style={{ backgroundColor: p.hex }}
-                          />
-                          {p.name}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
+                  ))}
+                </div>
+              </section>
+            </div>
 
             {/* Right Column: Check-in QR Code + Reset/Seed Utilities */}
             <div className="space-y-6">

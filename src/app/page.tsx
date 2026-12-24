@@ -1,12 +1,14 @@
-import { getHostSession } from "@/lib/auth";
+import { isEventPinEnabled } from "@/lib/event-auth";
 import { getPublicQuizzes } from "@/lib/game";
+import { getRoleSession } from "@/lib/rbac-server";
 import { HomePortal } from "@/components/HomePortal";
 import type { QuizSummary } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const session = await getHostSession();
+  const roleSession = await getRoleSession();
+  const pinEnabled = isEventPinEnabled();
   let initialQuizzes: QuizSummary[] = [];
 
   try {
@@ -18,7 +20,8 @@ export default async function HomePage() {
   return (
     <HomePortal
       initialQuizzes={initialQuizzes}
-      initialHostEmail={session?.email ?? null}
+      initialRoleSession={roleSession}
+      pinEnabled={pinEnabled}
     />
   );
 }

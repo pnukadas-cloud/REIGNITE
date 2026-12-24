@@ -116,6 +116,16 @@ export async function POST(req: Request) {
       }
     }
     console.error("POST /api/quizzes error:", err);
+    const message = err instanceof Error ? err.message : "";
+    if (message.includes("DATABASE_URL is missing")) {
+      return NextResponse.json(
+        {
+          error:
+            "Database is not configured (DATABASE_URL is missing in Vercel environment variables). Connect Neon Postgres and redeploy.",
+        },
+        { status: 500 }
+      );
+    }
     return NextResponse.json(
       { error: "Failed to create quiz." },
       { status: 500 }

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import { getEventAdminSession } from "@/lib/event-auth";
 
 export const dynamic = "force-dynamic";
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
       );
     }
 
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
     const logId = `sl-${crypto.randomBytes(6).toString("hex")}`;
 

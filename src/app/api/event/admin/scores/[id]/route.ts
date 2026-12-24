@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import { getEventAdminSession } from "@/lib/event-auth";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +18,7 @@ export async function DELETE(
 
   try {
     const { id } = await ctx.params;
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
 
     // Atomic undo: delete the log row and revert its exact delta in one statement

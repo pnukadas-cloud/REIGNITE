@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import { getEventAdminSession } from "@/lib/event-auth";
 import { getEventOverviewPayload } from "@/lib/event-db";
 
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
     const body = (await req.json()) as { action?: ResetAction };
     const action = body.action;
 
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
 
     if (action === "clear_attendees") {
@@ -58,8 +58,8 @@ export async function POST(req: Request) {
       }
       for (const s of SAMPLE_ATTENDEES) {
         const id = `att-demo-${crypto.randomBytes(4).toString("hex")}`;
-        await sql`
-          SELECT * FROM assign_attendee_atomic(
+        const regRows = await sql`
+          SELECT * FROM register_attendee_atomic(
             ${id},
             ${s.name},
             ${s.reg},
@@ -67,6 +67,16 @@ export async function POST(req: Request) {
             ${s.branch}
           )
         `;
+        const regRow = regRows[0];
+        if (regRow && String(regRow.attendee_status) === "pending") {
+          try {
+            await sql`SELECT * FROM mark_attendee_present_atomic(${String(regRow.attendee_id)})`;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("ALL_TEAMS_FULL")) break;
+            throw err;
+          }
+        }
       }
     } else {
       return NextResponse.json(

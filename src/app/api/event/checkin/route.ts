@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import {
   BRANCH_OPTIONS,
   YEAR_OPTIONS,
   normalizeRegNumber,
+  type AttendanceStatus,
   type CheckinResult,
 } from "@/lib/event-types";
 
@@ -62,13 +63,13 @@ export async function POST(req: Request) {
       );
     }
 
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
     const attendeeId = `att-${crypto.randomBytes(6).toString("hex")}`;
 
     const rows = await sql`
       SELECT *
-      FROM assign_attendee_atomic(
+      FROM register_attendee_atomic(
         ${attendeeId},
         ${name},
         ${regNumber},
@@ -80,10 +81,14 @@ export async function POST(req: Request) {
     const row = rows[0];
     if (!row) {
       return NextResponse.json(
-        { error: "Could not assign a team right now. Please try again." },
+        { error: "Could not complete check-in right now. Please try again." },
         { status: 500 }
       );
     }
+
+    const rawStatus = String(row.attendee_status ?? "pending");
+    const attendanceStatus: AttendanceStatus =
+      rawStatus === "present" || rawStatus === "absent" ? rawStatus : "pending";
 
     const result: CheckinResult = {
       isDuplicate: Boolean(row.is_duplicate),
@@ -93,18 +98,24 @@ export async function POST(req: Request) {
         regNumber: String(row.attendee_reg_number),
         year: String(row.attendee_year),
         branch: String(row.attendee_branch),
-        teamId: String(row.team_id),
+        attendanceStatus,
+        teamId: row.team_id ? String(row.team_id) : null,
         createdAt: new Date(String(row.attendee_created_at)).toISOString(),
+        markedPresentAt: row.attendee_marked_present_at
+          ? new Date(String(row.attendee_marked_present_at)).toISOString()
+          : null,
       },
-      team: {
-        id: String(row.team_id),
-        name: String(row.team_name),
-        colorName: String(row.team_color_name),
-        colorHex: String(row.team_color_hex),
-        tableLocation: String(row.team_table_location ?? ""),
-        score: Number(row.team_score ?? 0),
-        sortOrder: Number(row.team_sort_order ?? 0),
-      },
+      team: row.team_id
+        ? {
+            id: String(row.team_id),
+            name: String(row.team_name),
+            colorName: String(row.team_color_name),
+            colorHex: String(row.team_color_hex),
+            tableLocation: String(row.team_table_location ?? ""),
+            score: Number(row.team_score ?? 0),
+            sortOrder: Number(row.team_sort_order ?? 0),
+          }
+        : null,
     };
 
     return NextResponse.json(result, {
@@ -119,6 +130,24 @@ export async function POST(req: Request) {
             "Teams have not been configured yet. Please check with an organiser.",
         },
         { status: 409 }
+      );
+    }
+    if (msg.includes("ALL_TEAMS_FULL")) {
+      return NextResponse.json(
+        {
+          error:
+            "All teams have reached the maximum size. Please notify the registration desk.",
+        },
+        { status: 409 }
+      );
+    }
+    if (msg.includes("DATABASE_URL is missing")) {
+      return NextResponse.json(
+        {
+          error:
+            "Database is not configured (DATABASE_URL missing). Please notify an organiser.",
+        },
+        { status: 500 }
       );
     }
     console.error("POST /api/event/checkin error:", err);

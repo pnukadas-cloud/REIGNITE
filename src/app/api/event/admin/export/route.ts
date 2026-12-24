@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import { getEventAdminSession } from "@/lib/event-auth";
 import { escapeCsvCell } from "@/lib/event-db";
 
@@ -15,7 +15,7 @@ export async function GET() {
   }
 
   try {
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
 
     const rows = await sql`
@@ -24,11 +24,12 @@ export async function GET() {
         a.reg_number,
         a.year,
         a.branch,
+        a.attendance_status,
         t.name AS team_name,
         t.color_name AS team_color_name,
         a.created_at
       FROM attendees a
-      JOIN teams t ON t.id = a.team_id
+      LEFT JOIN teams t ON t.id = a.team_id
       ORDER BY a.created_at ASC
     `;
 
@@ -37,6 +38,7 @@ export async function GET() {
       "Registration Number",
       "Year",
       "Branch",
+      "Attendance Status",
       "Assigned Team",
       "Colour",
       "Check-in Timestamp",
@@ -50,6 +52,7 @@ export async function GET() {
         String(row.reg_number ?? ""),
         String(row.year ?? ""),
         String(row.branch ?? ""),
+        String(row.attendance_status ?? "pending").toUpperCase(),
         String(row.team_name ?? ""),
         String(row.team_color_name ?? ""),
         new Date(String(row.created_at)).toISOString(),

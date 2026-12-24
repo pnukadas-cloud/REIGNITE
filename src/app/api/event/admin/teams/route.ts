@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { ensureDatabase, getSql } from "@/lib/db";
+import { ensureEventDatabase, getSql } from "@/lib/db";
 import { getEventAdminSession } from "@/lib/event-auth";
 import { getEventOverviewPayload } from "@/lib/event-db";
 import { isValidHexColor } from "@/lib/event-types";
@@ -29,9 +29,9 @@ export async function PUT(req: Request) {
     const body = (await req.json()) as { teams?: IncomingTeam[] };
     const incoming = body.teams;
 
-    if (!Array.isArray(incoming) || incoming.length < 2 || incoming.length > 16) {
+    if (!Array.isArray(incoming) || incoming.length < 2 || incoming.length > 32) {
       return NextResponse.json(
-        { error: "Configure between 2 and 16 teams." },
+        { error: "Configure between 2 and 32 teams." },
         { status: 400 }
       );
     }
@@ -81,7 +81,7 @@ export async function PUT(req: Request) {
       );
     }
 
-    await ensureDatabase();
+    await ensureEventDatabase();
     const sql = getSql();
 
     // Prevent deleting any team that still has checked-in attendees

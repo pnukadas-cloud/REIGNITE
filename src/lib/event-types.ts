@@ -29,6 +29,8 @@ export const TEAM_COLOR_PRESETS = [
   { name: "Rose", hex: "#E11D48" },
 ] as const;
 
+export const DEFAULT_MAX_TEAM_SIZE = 8;
+
 export const DEFAULT_TEAMS = [
   {
     id: "team-1",
@@ -64,6 +66,13 @@ export const DEFAULT_TEAMS = [
   },
 ] as const;
 
+export type AttendanceStatus = "pending" | "present" | "absent";
+
+export interface EventSettings {
+  maxTeamSize: number;
+  requireAdminAttendance: boolean;
+}
+
 export interface EventTeam {
   id: string;
   name: string;
@@ -83,12 +92,14 @@ export interface EventAttendee {
   regNumber: string;
   year: string;
   branch: string;
-  teamId: string;
-  teamName: string;
-  teamColorName: string;
-  teamColorHex: string;
-  tableLocation: string;
+  attendanceStatus: AttendanceStatus;
+  teamId: string | null;
+  teamName: string | null;
+  teamColorName: string | null;
+  teamColorHex: string | null;
+  tableLocation: string | null;
   createdAt: string;
+  markedPresentAt: string | null;
 }
 
 export interface ScoreLogEntry {
@@ -102,6 +113,16 @@ export interface ScoreLogEntry {
   createdAt: string;
 }
 
+export interface CheckinTeamInfo {
+  id: string;
+  name: string;
+  colorName: string;
+  colorHex: string;
+  tableLocation: string;
+  score: number;
+  sortOrder: number;
+}
+
 export interface CheckinResult {
   isDuplicate: boolean;
   attendee: {
@@ -110,18 +131,12 @@ export interface CheckinResult {
     regNumber: string;
     year: string;
     branch: string;
-    teamId: string;
+    attendanceStatus: AttendanceStatus;
+    teamId: string | null;
     createdAt: string;
+    markedPresentAt: string | null;
   };
-  team: {
-    id: string;
-    name: string;
-    colorName: string;
-    colorHex: string;
-    tableLocation: string;
-    score: number;
-    sortOrder: number;
-  };
+  team: CheckinTeamInfo | null;
 }
 
 export interface ScoreboardPayload {
@@ -137,6 +152,7 @@ export interface ScoreboardPayload {
   }>;
   recentLogs: ScoreLogEntry[];
   totalAttendees: number;
+  maxTeamSize: number;
   updatedAt: string;
 }
 
@@ -144,6 +160,13 @@ export interface EventOverviewPayload {
   teams: EventTeam[];
   attendees: EventAttendee[];
   scoreLogs: ScoreLogEntry[];
+  settings: EventSettings;
+  counts: {
+    total: number;
+    pending: number;
+    present: number;
+    absent: number;
+  };
   totalAttendees: number;
   pinEnabled: boolean;
   authMode: "host" | "pin";

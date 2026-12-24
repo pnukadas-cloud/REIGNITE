@@ -14,7 +14,13 @@ const SOCIALS = [
   { label: "Email", href: "mailto:ieeecs_vzg@gitam.in", icon: null },
 ];
 
-export function SiteFooter({ isHost }: { isHost: boolean }) {
+export function SiteFooter({
+  isHost,
+  canManageQuizzes = isHost,
+}: {
+  isHost: boolean;
+  canManageQuizzes?: boolean;
+}) {
   return (
     <footer className="site-footer relative text-ivory overflow-hidden">
       <div className="footer-columns hidden sm:block" aria-hidden />
@@ -77,18 +83,18 @@ export function SiteFooter({ isHost }: { isHost: boolean }) {
                 </button>
               </li>
               {isHost ? (
-                <>
-                  <li>
-                    <Link href="/admin/event" className={footLink}>
-                      Event admin
-                    </Link>
-                  </li>
-                  <li>
-                    <Link href="/builder" className={footLink}>
-                      Quiz studio
-                    </Link>
-                  </li>
-                </>
+                <li>
+                  <Link href="/admin/event" className={footLink}>
+                    Event admin
+                  </Link>
+                </li>
+              ) : null}
+              {canManageQuizzes ? (
+                <li>
+                  <Link href="/builder" className={footLink}>
+                    Quiz studio
+                  </Link>
+                </li>
               ) : null}
             </ul>
           </div>

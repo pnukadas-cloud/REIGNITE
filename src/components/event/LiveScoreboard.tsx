@@ -16,28 +16,39 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { BrandMark } from "@/components/BrandMark";
+import { RoleHeader } from "@/components/RoleHeader";
 import { HostLoginForm } from "@/components/HostLoginForm";
 import { StageBackdrop } from "@/components/StageBackdrop";
 import { EventPinLoginForm } from "./EventPinLoginForm";
+import {
+  STUDENT_SESSION,
+  hasPermission,
+  type RoleSession,
+} from "@/lib/rbac";
 import type { ScoreboardPayload } from "@/lib/event-types";
 
 const POLL_MS = 3000;
 
 export function LiveScoreboard({
   initialData,
-  initialAuthorized,
+  initialRoleSession = STUDENT_SESSION,
   pinEnabled,
 }: {
   initialData: ScoreboardPayload;
-  initialAuthorized: boolean;
+  initialRoleSession?: RoleSession;
   pinEnabled: boolean;
 }) {
   const [data, setData] = useState<ScoreboardPayload>(initialData);
-  const [authorized, setAuthorized] = useState(initialAuthorized);
+  const [roleSession, setRoleSession] =
+    useState<RoleSession>(initialRoleSession);
+  const authorized = hasPermission(roleSession, "scores:manage");
   const [authTab, setAuthTab] = useState<"pin" | "host">(
     pinEnabled ? "pin" : "host"
   );
+
+  useEffect(() => {
+    setRoleSession(initialRoleSession);
+  }, [initialRoleSession]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -163,8 +174,8 @@ export function LiveScoreboard({
         }),
       });
       if (res.status === 401) {
-        setAuthorized(false);
-        setDrawerMsg({ kind: "error", text: "Session expired. Please unlock again." });
+        setRoleSession(STUDENT_SESSION);
+        setDrawerMsg({ kind: "error", text: "Session expired. Please sign in again." });
         return;
       }
       const json = (await res.json()) as { error?: string };
@@ -193,8 +204,8 @@ export function LiveScoreboard({
         method: "DELETE",
       });
       if (res.status === 401) {
-        setAuthorized(false);
-        setDrawerMsg({ kind: "error", text: "Session expired. Please unlock again." });
+        setRoleSession(STUDENT_SESSION);
+        setDrawerMsg({ kind: "error", text: "Session expired. Please sign in again." });
         return;
       }
       const json = (await res.json()) as { error?: string };
@@ -217,31 +228,22 @@ export function LiveScoreboard({
     <div className="min-h-screen flex flex-col bg-hall relative isolate overflow-x-clip">
       <StageBackdrop waves="mesh" />
 
-      {/* Projector-clean header */}
-      <header className="relative z-20 border-b border-gold/18 bg-hall/75 backdrop-blur-xl">
-        <div className="page-wrap h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <BrandMark compact />
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok/12 border border-ok/35 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-ok">
-              <span className="w-2 h-2 rounded-full bg-ok animate-pulse" />
+      <RoleHeader
+        session={roleSession}
+        pinEnabled={pinEnabled}
+        compact
+        onAuthChange={(nextRole) => {
+          if (nextRole === "student") {
+            setRoleSession(STUDENT_SESSION);
+            setDrawerOpen(false);
+          }
+        }}
+        rightActions={
+          <div className="flex items-center gap-1.5">
+            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok/12 border border-ok/35 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ok">
+              <span className="w-1.5 h-1.5 rounded-full bg-ok animate-pulse" />
               Live
             </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card/85 border border-gold/18 font-mono text-xs text-champagne">
-              <Users className="w-3.5 h-3.5 text-gold" />
-              {data.totalAttendees} checked in
-            </span>
-
-            <Link
-              href="/checkin"
-              className="hidden sm:inline-flex h-9 px-3 rounded-lg bg-card border border-gold/22 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold items-center gap-1.5 transition-colors"
-            >
-              <QrCode className="w-3.5 h-3.5 text-gold" />
-              <span>Check-in</span>
-            </Link>
-
             <button
               type="button"
               onClick={() => void fetchScoreboard(true)}
@@ -254,16 +256,16 @@ export function LiveScoreboard({
                 className={`w-4 h-4 ${refreshing ? "animate-spin text-gold" : ""}`}
               />
             </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              className="h-9 px-3 rounded-lg bg-card border border-gold/35 hover:border-gold text-ivory text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-gold" />
-              <span className="hidden sm:inline">Scorekeeper</span>
-            </button>
-
+            {authorized ? (
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                className="h-9 px-3 rounded-lg btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Scorekeeper</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
@@ -278,8 +280,8 @@ export function LiveScoreboard({
               )}
             </button>
           </div>
-        </div>
-      </header>
+        }
+      />
 
       {/* Main Projector Board */}
       <main className="relative z-10 flex-1 page-wrap py-8 sm:py-12 flex flex-col justify-center gap-8 max-w-6xl mx-auto w-full">
@@ -297,11 +299,17 @@ export function LiveScoreboard({
 
         {data.teams.length === 0 ? (
           <div className="rounded-3xl glass-amber-card border border-ivory/10 p-12 text-center text-champagne">
-            No teams configured yet. Open{" "}
-            <Link href="/admin/event" className="text-gold underline">
-              Event Admin
-            </Link>{" "}
-            to set up teams.
+            {authorized ? (
+              <>
+                No teams configured yet. Open{" "}
+                <Link href="/admin/event" className="text-gold underline">
+                  Event Admin
+                </Link>{" "}
+                to set up teams.
+              </>
+            ) : (
+              "Teams are being set up by the organisers. Check back shortly."
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -378,7 +386,7 @@ export function LiveScoreboard({
                           ) : null}
                           <span className="opacity-40">·</span>
                           <span>
-                            {team.memberCount} member
+                            {team.memberCount}/{data.maxTeamSize} member
                             {team.memberCount === 1 ? "" : "s"}
                           </span>
                         </p>
@@ -460,9 +468,9 @@ export function LiveScoreboard({
         </span>
       </footer>
 
-      {/* Scorekeeper Drawer (PIN / Organiser Protected) */}
+      {/* Scorekeeper Drawer (Admin Only) */}
       <AnimatePresence>
-        {drawerOpen ? (
+        {drawerOpen && authorized ? (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -537,15 +545,39 @@ export function LiveScoreboard({
                     <EventPinLoginForm
                       submitLabel="Unlock scorekeeper"
                       onSuccess={() => {
-                        setAuthorized(true);
+                        setRoleSession({
+                          role: "admin",
+                          authMethod: "pin",
+                          email: null,
+                          permissions: [
+                            "student:checkin",
+                            "student:play",
+                            "scoreboard:view",
+                            "event:manage",
+                            "scores:manage",
+                          ],
+                        });
                         setDrawerMsg(null);
                       }}
                     />
                   ) : (
                     <HostLoginForm
                       submitLabel="Unlock scorekeeper"
-                      onSuccess={() => {
-                        setAuthorized(true);
+                      onSuccess={(email) => {
+                        setRoleSession({
+                          role: "admin",
+                          authMethod: "host",
+                          email,
+                          permissions: [
+                            "student:checkin",
+                            "student:play",
+                            "scoreboard:view",
+                            "event:manage",
+                            "scores:manage",
+                            "quiz:manage",
+                            "room:host",
+                          ],
+                        });
                         setDrawerMsg(null);
                       }}
                     />

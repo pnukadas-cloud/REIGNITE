@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
-import { getEventAdminSession, isEventPinEnabled } from "@/lib/event-auth";
+import { isEventPinEnabled } from "@/lib/event-auth";
 import { getScoreboardPayload } from "@/lib/event-db";
+import { getRoleSession } from "@/lib/rbac-server";
 import { LiveScoreboard } from "@/components/event/LiveScoreboard";
 import type { ScoreboardPayload } from "@/lib/event-types";
 
@@ -13,13 +14,14 @@ export const metadata: Metadata = {
 };
 
 export default async function ScoreboardPage() {
-  const session = await getEventAdminSession();
+  const roleSession = await getRoleSession();
   const pinEnabled = isEventPinEnabled();
 
   let initialData: ScoreboardPayload = {
     teams: [],
     recentLogs: [],
     totalAttendees: 0,
+    maxTeamSize: 8,
     updatedAt: new Date().toISOString(),
   };
 
@@ -32,7 +34,7 @@ export default async function ScoreboardPage() {
   return (
     <LiveScoreboard
       initialData={initialData}
-      initialAuthorized={Boolean(session)}
+      initialRoleSession={roleSession}
       pinEnabled={pinEnabled}
     />
   );

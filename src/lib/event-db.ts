@@ -1,23 +1,45 @@
-import { ensureDatabase, getSql } from "./db";
+import { ensureEventDatabase, getSql } from "./db";
 import { isEventPinEnabled, type EventAdminSession } from "./event-auth";
-import type {
-  EventAttendee,
-  EventOverviewPayload,
-  EventTeam,
-  ScoreboardPayload,
-  ScoreLogEntry,
+import {
+  DEFAULT_MAX_TEAM_SIZE,
+  type AttendanceStatus,
+  type EventAttendee,
+  type EventOverviewPayload,
+  type EventSettings,
+  type EventTeam,
+  type ScoreboardPayload,
+  type ScoreLogEntry,
 } from "./event-types";
 
+export async function getEventSettings(): Promise<EventSettings> {
+  await ensureEventDatabase();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT max_team_size, require_admin_attendance
+    FROM event_settings
+    WHERE id = 1
+    LIMIT 1
+  `;
+  const row = rows[0];
+  return {
+    maxTeamSize: Number(row?.max_team_size ?? DEFAULT_MAX_TEAM_SIZE),
+    requireAdminAttendance:
+      row?.require_admin_attendance === undefined
+        ? true
+        : Boolean(row.require_admin_attendance),
+  };
+}
+
 export async function getScoreboardPayload(): Promise<ScoreboardPayload> {
-  await ensureDatabase();
+  await ensureEventDatabase();
   const sql = getSql();
 
-  const [teamRows, logRows, countRows] = await Promise.all([
+  const [teamRows, logRows, countRows, settingsRows] = await Promise.all([
     sql`
       SELECT
         t.id, t.name, t.color_name, t.color_hex, t.table_location,
         t.score, t.sort_order,
-        COUNT(a.id)::int AS member_count
+        COUNT(a.id) FILTER (WHERE a.attendance_status = 'present')::int AS member_count
       FROM teams t
       LEFT JOIN attendees a ON a.team_id = t.id
       GROUP BY t.id
@@ -32,7 +54,8 @@ export async function getScoreboardPayload(): Promise<ScoreboardPayload> {
       ORDER BY sl.created_at DESC
       LIMIT 15
     `,
-    sql`SELECT COUNT(*)::int AS cnt FROM attendees`,
+    sql`SELECT COUNT(*)::int AS cnt FROM attendees WHERE attendance_status = 'present'`,
+    sql`SELECT max_team_size FROM event_settings WHERE id = 1 LIMIT 1`,
   ]);
 
   return {
@@ -57,6 +80,7 @@ export async function getScoreboardPayload(): Promise<ScoreboardPayload> {
       createdAt: new Date(String(row.created_at)).toISOString(),
     })),
     totalAttendees: Number(countRows[0]?.cnt ?? 0),
+    maxTeamSize: Number(settingsRows[0]?.max_team_size ?? DEFAULT_MAX_TEAM_SIZE),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -64,10 +88,10 @@ export async function getScoreboardPayload(): Promise<ScoreboardPayload> {
 export async function getEventOverviewPayload(
   session: EventAdminSession
 ): Promise<EventOverviewPayload> {
-  await ensureDatabase();
+  await ensureEventDatabase();
   const sql = getSql();
 
-  const [teamRows, attendeeRows, logRows] = await Promise.all([
+  const [teamRows, attendeeRows, logRows, settingsRows] = await Promise.all([
     sql`
       SELECT id, name, color_name, color_hex, table_location, score, sort_order
       FROM teams
@@ -75,12 +99,19 @@ export async function getEventOverviewPayload(
     `,
     sql`
       SELECT
-        a.id, a.name, a.reg_number, a.year, a.branch, a.team_id, a.created_at,
+        a.id, a.name, a.reg_number, a.year, a.branch,
+        a.attendance_status, a.team_id, a.created_at, a.marked_present_at,
         t.name AS team_name, t.color_name AS team_color_name,
         t.color_hex AS team_color_hex, t.table_location
       FROM attendees a
-      JOIN teams t ON t.id = a.team_id
-      ORDER BY a.created_at DESC
+      LEFT JOIN teams t ON t.id = a.team_id
+      ORDER BY
+        CASE a.attendance_status
+          WHEN 'pending' THEN 0
+          WHEN 'present' THEN 1
+          ELSE 2
+        END ASC,
+        a.created_at DESC
     `,
     sql`
       SELECT
@@ -90,6 +121,12 @@ export async function getEventOverviewPayload(
       JOIN teams t ON t.id = sl.team_id
       ORDER BY sl.created_at DESC
       LIMIT 40
+    `,
+    sql`
+      SELECT max_team_size, require_admin_attendance
+      FROM event_settings
+      WHERE id = 1
+      LIMIT 1
     `,
   ]);
 
@@ -111,28 +148,48 @@ export async function getEventOverviewPayload(
     return team;
   });
 
+  let pendingCount = 0;
+  let presentCount = 0;
+  let absentCount = 0;
+
   const attendees: EventAttendee[] = attendeeRows.map((row) => {
-    const teamId = String(row.team_id);
+    const rawStatus = String(row.attendance_status ?? "present");
+    const attendanceStatus: AttendanceStatus =
+      rawStatus === "pending" || rawStatus === "absent" ? rawStatus : "present";
+
+    if (attendanceStatus === "pending") pendingCount += 1;
+    else if (attendanceStatus === "present") presentCount += 1;
+    else absentCount += 1;
+
+    const teamId = row.team_id ? String(row.team_id) : null;
     const year = String(row.year);
     const branch = String(row.branch);
-    const team = teamMap.get(teamId);
-    if (team) {
-      team.memberCount += 1;
-      team.yearBreakdown[year] = (team.yearBreakdown[year] ?? 0) + 1;
-      team.branchBreakdown[branch] = (team.branchBreakdown[branch] ?? 0) + 1;
+
+    if (attendanceStatus === "present" && teamId) {
+      const team = teamMap.get(teamId);
+      if (team) {
+        team.memberCount += 1;
+        team.yearBreakdown[year] = (team.yearBreakdown[year] ?? 0) + 1;
+        team.branchBreakdown[branch] = (team.branchBreakdown[branch] ?? 0) + 1;
+      }
     }
+
     return {
       id: String(row.id),
       name: String(row.name),
       regNumber: String(row.reg_number),
       year,
       branch,
+      attendanceStatus,
       teamId,
-      teamName: String(row.team_name),
-      teamColorName: String(row.team_color_name),
-      teamColorHex: String(row.team_color_hex),
-      tableLocation: String(row.table_location ?? ""),
+      teamName: row.team_name ? String(row.team_name) : null,
+      teamColorName: row.team_color_name ? String(row.team_color_name) : null,
+      teamColorHex: row.team_color_hex ? String(row.team_color_hex) : null,
+      tableLocation: row.table_location ? String(row.table_location) : null,
       createdAt: new Date(String(row.created_at)).toISOString(),
+      markedPresentAt: row.marked_present_at
+        ? new Date(String(row.marked_present_at)).toISOString()
+        : null,
     };
   });
 
@@ -147,10 +204,25 @@ export async function getEventOverviewPayload(
     createdAt: new Date(String(row.created_at)).toISOString(),
   }));
 
+  const settingsRow = settingsRows[0];
+
   return {
     teams,
     attendees,
     scoreLogs,
+    settings: {
+      maxTeamSize: Number(settingsRow?.max_team_size ?? DEFAULT_MAX_TEAM_SIZE),
+      requireAdminAttendance:
+        settingsRow?.require_admin_attendance === undefined
+          ? true
+          : Boolean(settingsRow.require_admin_attendance),
+    },
+    counts: {
+      total: attendees.length,
+      pending: pendingCount,
+      present: presentCount,
+      absent: absentCount,
+    },
     totalAttendees: attendees.length,
     pinEnabled: isEventPinEnabled(),
     authMode: session.mode,

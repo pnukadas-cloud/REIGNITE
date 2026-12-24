@@ -1,20 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import confetti from "canvas-confetti";
 import {
   ArrowRight,
   CheckCircle2,
+  Clock,
   Loader2,
   MapPin,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trophy,
   UserCheck,
+  UserX,
 } from "lucide-react";
-import { BrandMark } from "@/components/BrandMark";
+import { RoleHeader } from "@/components/RoleHeader";
 import { StageBackdrop } from "@/components/StageBackdrop";
+import { STUDENT_SESSION, type RoleSession } from "@/lib/rbac";
 import {
   BRANCH_OPTIONS,
   YEAR_OPTIONS,
@@ -24,17 +28,14 @@ import {
 } from "@/lib/event-types";
 
 const STORAGE_KEY = "reignite_event_checkin_v1";
+const STATUS_POLL_MS = 3000;
 
 function safeReadStored(): CheckinResult | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CheckinResult;
-    if (
-      parsed?.attendee?.regNumber &&
-      parsed?.team?.name &&
-      parsed?.team?.colorHex
-    ) {
+    if (parsed?.attendee?.regNumber && parsed?.attendee?.attendanceStatus) {
       return parsed;
     }
     return null;
@@ -55,24 +56,108 @@ function safeSaveStored(result: CheckinResult | null) {
   }
 }
 
-export function CheckinPortal() {
+function fireTeamConfetti(colorHex: string) {
+  try {
+    void confetti({
+      particleCount: 55,
+      spread: 68,
+      origin: { y: 0.55 },
+      colors: [colorHex, "#F2D7A4", "#FFF5E1", "#D1A450"],
+    });
+  } catch {
+    // ignore confetti errors on older devices
+  }
+}
+
+export function CheckinPortal({
+  initialRoleSession = STUDENT_SESSION,
+  pinEnabled = false,
+}: {
+  initialRoleSession?: RoleSession;
+  pinEnabled?: boolean;
+}) {
+  const [roleSession, setRoleSession] =
+    useState<RoleSession>(initialRoleSession);
   const [name, setName] = useState("");
   const [regNumber, setRegNumber] = useState("");
   const [year, setYear] = useState("");
   const [branch, setBranch] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<CheckinResult | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
+  const pollStatus = useCallback(
+    async (reg: string, manual = false) => {
+      if (manual) setCheckingStatus(true);
+      try {
+        const res = await fetch(
+          `/api/event/status?regNumber=${encodeURIComponent(reg)}`,
+          { cache: "no-store" }
+        );
+        if (res.status === 404) {
+          // Record was cleared by admin reset
+          setResult(null);
+          safeSaveStored(null);
+          return;
+        }
+        if (!res.ok) return;
+        const fresh = (await res.json()) as CheckinResult;
+        setResult((prev) => {
+          const justAssigned =
+            prev?.attendee.attendanceStatus !== "present" &&
+            fresh.attendee.attendanceStatus === "present" &&
+            Boolean(fresh.team);
+          if (justAssigned && fresh.team) {
+            fireTeamConfetti(fresh.team.colorHex);
+          }
+          safeSaveStored(fresh);
+          return fresh;
+        });
+      } catch {
+        // ignore transient polling failure
+      } finally {
+        if (manual) setCheckingStatus(false);
+      }
+    },
+    []
+  );
+
+  // Hydrate saved state from localStorage and refresh once from server
   useEffect(() => {
     const saved = safeReadStored();
     if (saved) {
       setResult(saved);
+      void pollStatus(saved.attendee.regNumber, false);
     }
     setHydrated(true);
-  }, []);
+  }, [pollStatus]);
+
+  // While waiting for admin attendance (pending) or marked absent, poll every 3s
+  useEffect(() => {
+    if (!result) return;
+    if (result.attendee.attendanceStatus === "present" && result.team) return;
+
+    const reg = result.attendee.regNumber;
+    const timer = setInterval(() => {
+      if (!document.hidden) {
+        void pollStatus(reg, false);
+      }
+    }, STATUS_POLL_MS);
+
+    const onVis = () => {
+      if (!document.hidden) {
+        void pollStatus(reg, false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [result, pollStatus]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -114,24 +199,19 @@ export function CheckinPortal() {
         }),
       });
       const data = (await res.json()) as CheckinResult & { error?: string };
-      if (!res.ok || !data.team || !data.attendee) {
+      if (!res.ok || !data.attendee) {
         throw new Error(data.error || "Check-in failed. Please try again.");
       }
 
       setResult(data);
       safeSaveStored(data);
 
-      if (!data.isDuplicate) {
-        try {
-          void confetti({
-            particleCount: 55,
-            spread: 68,
-            origin: { y: 0.55 },
-            colors: [data.team.colorHex, "#F2D7A4", "#FFF5E1", "#D1A450"],
-          });
-        } catch {
-          // ignore confetti errors on older devices
-        }
+      if (
+        !data.isDuplicate &&
+        data.attendee.attendanceStatus === "present" &&
+        data.team
+      ) {
+        fireTeamConfetti(data.team.colorHex);
       }
     } catch (err) {
       setError(
@@ -154,27 +234,31 @@ export function CheckinPortal() {
     safeSaveStored(null);
   }
 
-  const fgColor = result ? getContrastTextColor(result.team.colorHex) : "#FFF8EB";
+  const assignedTeam =
+    result?.attendee.attendanceStatus === "present" ? result.team : null;
+  const fgColor = assignedTeam
+    ? getContrastTextColor(assignedTeam.colorHex)
+    : "#FFF8EB";
   const isDarkFg = fgColor === "#120A02";
-  const subtlePillBg = isDarkFg ? "rgba(18, 10, 2, 0.14)" : "rgba(255, 248, 235, 0.18)";
-  const subtleRule = isDarkFg ? "rgba(18, 10, 2, 0.22)" : "rgba(255, 248, 235, 0.26)";
+  const subtlePillBg = isDarkFg
+    ? "rgba(18, 10, 2, 0.14)"
+    : "rgba(255, 248, 235, 0.18)";
+  const subtleRule = isDarkFg
+    ? "rgba(18, 10, 2, 0.22)"
+    : "rgba(255, 248, 235, 0.26)";
 
   return (
     <div className="min-h-screen flex flex-col bg-hall relative isolate overflow-x-clip">
       <StageBackdrop compact waves="subtle" />
 
-      <header className="relative z-10 border-b border-gold/15 bg-hall/80 backdrop-blur-xl">
-        <div className="max-w-lg mx-auto px-4 h-16 flex items-center justify-between gap-3">
-          <BrandMark compact />
-          <Link
-            href="/scoreboard"
-            className="h-9 px-3 rounded-lg bg-card border border-gold/28 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0"
-          >
-            <Trophy className="w-3.5 h-3.5 text-gold" />
-            <span>Scoreboard</span>
-          </Link>
-        </div>
-      </header>
+      <RoleHeader
+        session={roleSession}
+        pinEnabled={pinEnabled}
+        compact
+        onAuthChange={(nextRole) => {
+          if (nextRole === "student") setRoleSession(STUDENT_SESSION);
+        }}
+      />
 
       <main className="relative z-10 flex-1 w-full max-w-lg mx-auto px-4 py-7 sm:py-10 flex flex-col justify-center">
         {!hydrated ? (
@@ -182,13 +266,13 @@ export function CheckinPortal() {
             <Loader2 className="w-6 h-6 text-gold animate-spin" />
             <p className="text-sm font-mono">Loading check-in...</p>
           </div>
-        ) : result ? (
+        ) : result && assignedTeam ? (
           <div className="space-y-5 animate-pop-in">
             {/* High-contrast team assignment card */}
             <section
               className="rounded-3xl p-6 sm:p-8 shadow-[0_24px_70px_-20px_rgba(0,0,0,0.85)] border-2 transition-colors"
               style={{
-                backgroundColor: result.team.colorHex,
+                backgroundColor: assignedTeam.colorHex,
                 borderColor: subtleRule,
                 color: fgColor,
               }}
@@ -206,36 +290,34 @@ export function CheckinPortal() {
                   ) : (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Check-in confirmed</span>
+                      <span>Present · Assigned</span>
                     </>
                   )}
                 </span>
-                <span
-                  className="font-mono text-xs font-bold opacity-85"
-                >
+                <span className="font-mono text-xs font-bold opacity-85">
                   {result.attendee.regNumber}
                 </span>
               </div>
 
               <p className="text-sm sm:text-base font-medium opacity-90 mb-2">
                 {result.isDuplicate
-                  ? `Welcome back, ${result.attendee.name}. Your team is already locked in:`
+                  ? `Welcome back, ${result.attendee.name}. Your team is locked in:`
                   : `Welcome, ${result.attendee.name}!`}
               </p>
 
               <h1 className="font-burst text-3xl sm:text-4xl font-extrabold tracking-tight leading-tight">
-                You&apos;re on {result.team.name}
+                You&apos;re on {assignedTeam.name}
               </h1>
 
               <p className="text-lg sm:text-xl font-display font-bold mt-3 leading-snug">
                 Go to the{" "}
                 <span className="underline decoration-2 underline-offset-4">
-                  {result.team.colorName}
+                  {assignedTeam.colorName}
                 </span>{" "}
                 table.
               </p>
 
-              {result.team.tableLocation ? (
+              {assignedTeam.tableLocation ? (
                 <div
                   className="mt-5 rounded-2xl px-4 py-3.5 flex items-center gap-3"
                   style={{ backgroundColor: subtlePillBg }}
@@ -246,7 +328,7 @@ export function CheckinPortal() {
                       Assigned location
                     </p>
                     <p className="font-display font-bold text-base">
-                      {result.team.tableLocation}
+                      {assignedTeam.tableLocation}
                     </p>
                   </div>
                 </div>
@@ -298,6 +380,130 @@ export function CheckinPortal() {
               </div>
             </div>
           </div>
+        ) : result && result.attendee.attendanceStatus === "pending" ? (
+          <div className="space-y-5 animate-pop-in">
+            <section className="rounded-3xl glass-amber-card border border-gold/40 p-6 sm:p-8 text-center space-y-5">
+              <div className="w-16 h-16 rounded-2xl bg-gold/15 border border-gold/45 flex items-center justify-center mx-auto">
+                <Clock className="w-8 h-8 text-gold animate-pulse" />
+              </div>
+
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gold/12 border border-gold/30 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-gold">
+                  <span className="w-2 h-2 rounded-full bg-gold animate-pulse" />
+                  Waiting for attendance
+                </span>
+                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ivory">
+                  Almost in, {result.attendee.name}!
+                </h1>
+                <p className="text-sm text-champagne/85 leading-relaxed">
+                  Your registration is recorded. As soon as the admin marks your attendance{" "}
+                  <strong className="text-ivory">Present</strong>, your team and table colour will appear here automatically.
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-void/70 border border-ivory/10 p-4 grid grid-cols-2 gap-3 text-left text-xs">
+                <div>
+                  <span className="block font-mono uppercase tracking-[0.1em] text-champagne/55">
+                    Reg No.
+                  </span>
+                  <span className="font-mono font-bold text-ivory text-sm">
+                    {result.attendee.regNumber}
+                  </span>
+                </div>
+                <div>
+                  <span className="block font-mono uppercase tracking-[0.1em] text-champagne/55">
+                    Year
+                  </span>
+                  <span className="font-display font-bold text-ivory text-sm">
+                    {result.attendee.year}
+                  </span>
+                </div>
+                <div className="col-span-2">
+                  <span className="block font-mono uppercase tracking-[0.1em] text-champagne/55">
+                    Branch
+                  </span>
+                  <span className="font-display font-bold text-ivory text-sm">
+                    {result.attendee.branch}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={checkingStatus}
+                  onClick={() =>
+                    void pollStatus(result.attendee.regNumber, true)
+                  }
+                  className="h-11 rounded-xl btn-amber-pill text-well font-display font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${checkingStatus ? "animate-spin" : ""}`}
+                  />
+                  <span>Check status</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCheckAnother}
+                  className="h-11 rounded-xl bg-void border border-gold/25 hover:border-gold text-champagne hover:text-ivory font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Check in another</span>
+                </button>
+              </div>
+              <p className="text-[11px] font-mono text-champagne/55">
+                Auto-refreshing every 3 seconds · keep this screen open
+              </p>
+            </section>
+          </div>
+        ) : result && result.attendee.attendanceStatus === "absent" ? (
+          <div className="space-y-5 animate-pop-in">
+            <section className="rounded-3xl glass-amber-card border border-no/45 p-6 sm:p-8 text-center space-y-5">
+              <div className="w-16 h-16 rounded-2xl bg-no/14 border border-no/45 flex items-center justify-center mx-auto">
+                <UserX className="w-8 h-8 text-no" />
+              </div>
+
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-no/14 border border-no/40 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-no">
+                  Marked Absent
+                </span>
+                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ivory">
+                  {result.attendee.name}
+                </h1>
+                <p className="text-sm text-champagne/85 leading-relaxed">
+                  Your attendance for{" "}
+                  <span className="font-mono text-ivory">
+                    {result.attendee.regNumber}
+                  </span>{" "}
+                  is currently marked absent. Please speak with the registration desk if you have arrived.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={checkingStatus}
+                  onClick={() =>
+                    void pollStatus(result.attendee.regNumber, true)
+                  }
+                  className="h-11 rounded-xl btn-amber-pill text-well font-display font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${checkingStatus ? "animate-spin" : ""}`}
+                  />
+                  <span>Check again</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCheckAnother}
+                  className="h-11 rounded-xl bg-void border border-gold/25 hover:border-gold text-champagne hover:text-ivory font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Check in another</span>
+                </button>
+              </div>
+            </section>
+          </div>
         ) : (
           <div className="space-y-5 animate-fade-up">
             <div className="text-center space-y-2 px-1">
@@ -305,10 +511,10 @@ export function CheckinPortal() {
                 Event Check-In
               </p>
               <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-ivory leading-tight">
-                Claim your team
+                Mark your attendance
               </h1>
               <p className="text-sm text-champagne/85">
-                Enter your details once to mark attendance and get automatically balanced into a team.
+                Enter your details once. Once confirmed present, your balanced diverse team &amp; table colour will appear here.
               </p>
             </div>
 
@@ -442,11 +648,11 @@ export function CheckinPortal() {
                 {submitting ? (
                   <>
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>Assigning your team...</span>
+                    <span>Submitting...</span>
                   </>
                 ) : (
                   <>
-                    <span>Check In &amp; Get My Team</span>
+                    <span>Submit Attendance</span>
                     <ArrowRight className="w-5 h-5" />
                   </>
                 )}
@@ -454,7 +660,7 @@ export function CheckinPortal() {
 
               <p className="text-[11px] text-champagne/65 flex items-center justify-center gap-1.5 pt-1 text-center">
                 <ShieldCheck className="w-3.5 h-3.5 text-gold shrink-0" />
-                <span>Already registered? Re-entering your number recalls your team.</span>
+                <span>Already registered? Re-entering your number recalls your status &amp; team.</span>
               </p>
             </form>
           </div>
