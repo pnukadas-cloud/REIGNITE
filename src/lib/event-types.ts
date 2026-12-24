@@ -27,6 +27,10 @@ export const TEAM_COLOR_PRESETS = [
   { name: "Cyan", hex: "#0891B2" },
   { name: "Orange", hex: "#EA580C" },
   { name: "Rose", hex: "#E11D48" },
+  { name: "Indigo", hex: "#4F46E5" },
+  { name: "Teal", hex: "#0D9488" },
+  { name: "Amber", hex: "#F59E0B" },
+  { name: "Lime", hex: "#65A30D" },
 ] as const;
 
 export const DEFAULT_MAX_TEAM_SIZE = 8;
@@ -63,6 +67,38 @@ export const DEFAULT_TEAMS = [
     colorHex: "#DC2626",
     tableLocation: "Table D · Back Right",
     sortOrder: 3,
+  },
+  {
+    id: "team-5",
+    name: "Team Quantum",
+    colorName: "Violet",
+    colorHex: "#7C3AED",
+    tableLocation: "Table E · Mid Left",
+    sortOrder: 4,
+  },
+  {
+    id: "team-6",
+    name: "Team Matrix",
+    colorName: "Cyan",
+    colorHex: "#0891B2",
+    tableLocation: "Table F · Mid Right",
+    sortOrder: 5,
+  },
+  {
+    id: "team-7",
+    name: "Team Pulse",
+    colorName: "Orange",
+    colorHex: "#EA580C",
+    tableLocation: "Table G · Far Left",
+    sortOrder: 6,
+  },
+  {
+    id: "team-8",
+    name: "Team Nova",
+    colorName: "Rose",
+    colorHex: "#E11D48",
+    tableLocation: "Table H · Far Right",
+    sortOrder: 7,
   },
 ] as const;
 
@@ -165,6 +201,8 @@ export interface EventOverviewPayload {
     total: number;
     pending: number;
     present: number;
+    presentUnassigned: number;
+    assigned: number;
     absent: number;
   };
   totalAttendees: number;

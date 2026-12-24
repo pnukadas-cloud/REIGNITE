@@ -1,19 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import QRCode from "qrcode";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Copy,
   Database,
   Download,
-  ExternalLink,
   Loader2,
-  LogOut,
   Plus,
   QrCode,
   RefreshCw,
@@ -21,6 +19,8 @@ import {
   Save,
   Search,
   Settings2,
+  Shuffle,
+  Sparkles,
   Trash2,
   Trophy,
   Undo2,
@@ -32,19 +32,19 @@ import {
 import { RoleHeader } from "@/components/RoleHeader";
 import { StageBackdrop } from "@/components/StageBackdrop";
 import {
-  HOST_ADMIN_PERMISSIONS,
-  PIN_ADMIN_PERMISSIONS,
-  type RoleSession,
-} from "@/lib/rbac";
-import {
   DEFAULT_MAX_TEAM_SIZE,
   TEAM_COLOR_PRESETS,
   type AttendanceStatus,
   type EventOverviewPayload,
 } from "@/lib/event-types";
+import {
+  HOST_ADMIN_PERMISSIONS,
+  PIN_ADMIN_PERMISSIONS,
+  type RoleSession,
+} from "@/lib/rbac";
 
-type TabId = "teams" | "scores" | "settings";
-type StatusFilter = "all" | AttendanceStatus;
+type TabId = "attendance" | "teams" | "scores" | "settings";
+type StatusFilter = "all" | AttendanceStatus | "ready";
 type ResetAction =
   | "clear_attendees"
   | "reset_scores"
@@ -64,30 +64,30 @@ const RESET_META: Record<
   { title: string; description: string; confirmLabel: string; danger: boolean }
 > = {
   seed_sample: {
-    title: "Seed 12 sample attendees?",
+    title: "Seed 16 sample registrations?",
     description:
-      "Adds 12 demo students across Years and Branches and assigns them using the diversity-first random engine (respecting max team size).",
-    confirmLabel: "Seed sample data",
+      "Adds 16 demo students across Years and Branches into the Attendance section as Pending so you can test Mark Present → Form Teams end to end.",
+    confirmLabel: "Seed 16 students",
     danger: false,
   },
   clear_attendees: {
-    title: "Clear all attendees?",
+    title: "Clear all registrations?",
     description:
-      "Permanently deletes every checked-in student record. Team names, colours, and scores stay intact.",
-    confirmLabel: "Clear attendees",
+      "Permanently deletes every student record. Team names, colours, and scores stay intact.",
+    confirmLabel: "Clear all",
     danger: true,
   },
   reset_scores: {
     title: "Reset all team scores?",
     description:
-      "Sets every team score back to 0 and clears the score history log. Checked-in attendees stay intact.",
+      "Sets every team score back to 0 and clears the score history log. Attendance & teams stay intact.",
     confirmLabel: "Reset scores",
     danger: true,
   },
   clear_all: {
     title: "Full event data reset?",
     description:
-      "Clears every attendee, deletes all score logs, and resets every team score to 0. Team configuration stays intact.",
+      "Clears every student record, deletes all score logs, and resets every team score to 0. Team configuration stays intact.",
     confirmLabel: "Reset everything",
     danger: true,
   },
@@ -113,10 +113,11 @@ export function EventAdminDashboard({
         ? PIN_ADMIN_PERMISSIONS
         : HOST_ADMIN_PERMISSIONS,
   };
+
   const [overview, setOverview] = useState<EventOverviewPayload | null>(
     initialOverview
   );
-  const [tab, setTab] = useState<TabId>("teams");
+  const [tab, setTab] = useState<TabId>("attendance");
   const [loading, setLoading] = useState(!initialOverview);
   const [refreshing, setRefreshing] = useState(false);
   const [banner, setBanner] = useState<{
@@ -124,12 +125,14 @@ export function EventAdminDashboard({
     text: string;
   } | null>(null);
 
-  // Attendee filters & actions
+  // Attendance & team actions
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [teamFilter, setTeamFilter] = useState("all");
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [approvingAll, setApprovingAll] = useState(false);
+  const [formingTeams, setFormingTeams] = useState(false);
+  const [confirmReshuffle, setConfirmReshuffle] = useState(false);
   const [reassigningId, setReassigningId] = useState<string | null>(null);
   const [deletingAttendeeId, setDeletingAttendeeId] = useState<string | null>(
     null
@@ -141,16 +144,12 @@ export function EventAdminDashboard({
   const [scoringTeamId, setScoringTeamId] = useState<string | null>(null);
   const [undoingLogId, setUndoingLogId] = useState<string | null>(null);
 
-  // Workflow settings state
+  // Settings state
   const [draftMaxSize, setDraftMaxSize] = useState<number>(
     initialOverview?.settings.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE
   );
-  const [draftRequireAdmin, setDraftRequireAdmin] = useState<boolean>(
-    initialOverview?.settings.requireAdminAttendance ?? false
-  );
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Team settings state
   const [draftTeams, setDraftTeams] = useState<EditableTeam[]>(() =>
     (initialOverview?.teams ?? []).map((t) => ({
       id: t.id,
@@ -195,7 +194,6 @@ export function EventAdminDashboard({
         }
         setOverview(data);
         setDraftMaxSize(data.settings.maxTeamSize);
-        setDraftRequireAdmin(data.settings.requireAdminAttendance);
         setDraftTeams((prev) =>
           prev.length === 0
             ? data.teams.map((t) => ({
@@ -226,17 +224,23 @@ export function EventAdminDashboard({
     }
   }, [initialOverview, loadOverview]);
 
-  // Generate QR code for /checkin using current browser origin
+  // Live poll every 6s so new student registrations project automatically in Attendance
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden && !markingId && !formingTeams && !approvingAll) {
+        void loadOverview(true);
+      }
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [loadOverview, markingId, formingTeams, approvingAll]);
+
   useEffect(() => {
     const url = `${window.location.origin}/checkin`;
     setCheckinUrl(url);
     void QRCode.toDataURL(url, {
       width: 512,
       margin: 2,
-      color: {
-        dark: "#120A02",
-        light: "#FFF5E1",
-      },
+      color: { dark: "#120A02", light: "#FFF5E1" },
     })
       .then((dataUrl) => setQrDataUrl(dataUrl))
       .catch(() => setQrDataUrl(""));
@@ -246,7 +250,9 @@ export function EventAdminDashboard({
     const list = overview?.attendees ?? [];
     const q = search.trim().toLowerCase();
     return list.filter((a) => {
-      if (statusFilter !== "all" && a.attendanceStatus !== statusFilter) {
+      if (statusFilter === "ready") {
+        if (!(a.attendanceStatus === "present" && !a.teamId)) return false;
+      } else if (statusFilter !== "all" && a.attendanceStatus !== statusFilter) {
         return false;
       }
       if (teamFilter !== "all" && a.teamId !== teamFilter) return false;
@@ -277,21 +283,18 @@ export function EventAdminDashboard({
       const data = (await res.json()) as {
         error?: string;
         overview?: EventOverviewPayload;
-        assignedTeam?: { name: string; colorName: string } | null;
       };
-      if (!res.ok) {
-        throw new Error(data.error || "Could not update attendance.");
-      }
+      if (!res.ok) throw new Error(data.error || "Could not update attendance.");
       if (data.overview) setOverview(data.overview);
       else await loadOverview(true);
 
-      if (action === "present" && data.assignedTeam) {
+      if (action === "present") {
         showToast(
           "ok",
-          `${attendeeName} marked Present → assigned to ${data.assignedTeam.name} (${data.assignedTeam.colorName}).`
+          `${attendeeName} marked Present. Click "Form Teams" when attendance is complete.`
         );
       } else if (action === "absent") {
-        showToast("ok", `${attendeeName} marked Absent.`);
+        showToast("ok", `${attendeeName} marked Absent (excluded from teams).`);
       } else {
         showToast("ok", `${attendeeName} moved back to Pending.`);
       }
@@ -317,33 +320,74 @@ export function EventAdminDashboard({
       const data = (await res.json()) as {
         error?: string;
         approvedCount?: number;
-        stoppedFull?: boolean;
         overview?: EventOverviewPayload;
       };
       if (!res.ok) {
-        throw new Error(data.error || "Could not approve pending attendees.");
+        throw new Error(data.error || "Could not mark everyone present.");
       }
       if (data.overview) setOverview(data.overview);
       else await loadOverview(true);
 
-      if (data.stoppedFull) {
+      showToast(
+        "ok",
+        `Marked ${data.approvedCount ?? 0} student${data.approvedCount === 1 ? "" : "s"} Present. Click "Form Teams" to allot teams.`
+      );
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Bulk attendance update failed."
+      );
+    } finally {
+      setApprovingAll(false);
+    }
+  }
+
+  async function handleFormTeams(reshuffle = false) {
+    setFormingTeams(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/event/admin/form-teams", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reshuffle }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        assignedCount?: number;
+        skippedFullCount?: number;
+        remainingUnassigned?: number;
+        overview?: EventOverviewPayload;
+      };
+      if (!res.ok) throw new Error(data.error || "Failed to form teams.");
+      if (data.overview) setOverview(data.overview);
+      else await loadOverview(true);
+
+      setConfirmReshuffle(false);
+      setTab("teams");
+
+      if ((data.skippedFullCount ?? 0) > 0) {
         showToast(
           "error",
-          `Marked ${data.approvedCount ?? 0} present, then stopped because all teams reached max size (${overview?.settings.maxTeamSize ?? 8}). Add a team or raise Max Team Size in Settings & QR.`
+          `Allotted ${data.assignedCount ?? 0} students, but ${data.skippedFullCount} present student(s) could not fit because all teams reached max size (${overview?.settings.maxTeamSize ?? 8}). Add a team or increase Max Team Size in Settings & QR.`
+        );
+      } else if ((data.assignedCount ?? 0) === 0) {
+        showToast(
+          "error",
+          "No unassigned Present students to allot. Mark students Present in the Attendance tab first."
         );
       } else {
         showToast(
           "ok",
-          `Marked ${data.approvedCount ?? 0} pending student${data.approvedCount === 1 ? "" : "s"} Present and assigned diverse teams.`
+          `${reshuffle ? "Re-formed teams and" : "Teams formed!"} Allotted ${data.assignedCount} Present student${data.assignedCount === 1 ? "" : "s"} evenly across teams.`
         );
       }
     } catch (err) {
       showToast(
         "error",
-        err instanceof Error ? err.message : "Bulk approval failed."
+        err instanceof Error ? err.message : "Failed to form teams."
       );
     } finally {
-      setApprovingAll(false);
+      setFormingTeams(false);
     }
   }
 
@@ -359,7 +403,7 @@ export function EventAdminDashboard({
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error || "Could not reassign attendee.");
       await loadOverview(true);
-      showToast("ok", "Attendee moved and team counts updated.");
+      showToast("ok", "Member moved and team counts updated.");
     } catch (err) {
       showToast(
         "error",
@@ -438,16 +482,13 @@ export function EventAdminDashboard({
       await loadOverview(true);
       showToast("ok", "Score change undone.");
     } catch (err) {
-      showToast(
-        "error",
-        err instanceof Error ? err.message : "Undo failed."
-      );
+      showToast("error", err instanceof Error ? err.message : "Undo failed.");
     } finally {
       setUndoingLogId(null);
     }
   }
 
-  async function handleSaveWorkflowSettings() {
+  async function handleSaveMaxSize() {
     setSavingSettings(true);
     setBanner(null);
     try {
@@ -456,19 +497,18 @@ export function EventAdminDashboard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           maxTeamSize: draftMaxSize,
-          requireAdminAttendance: draftRequireAdmin,
+          requireAdminAttendance: true,
         }),
       });
       const data = (await res.json()) as EventOverviewPayload & {
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || "Could not save workflow settings.");
+        throw new Error(data.error || "Could not save team capacity.");
       }
       setOverview(data);
       setDraftMaxSize(data.settings.maxTeamSize);
-      setDraftRequireAdmin(data.settings.requireAdminAttendance);
-      showToast("ok", "Event workflow settings saved.");
+      showToast("ok", "Max team size saved.");
     } catch (err) {
       showToast(
         "error",
@@ -491,9 +531,7 @@ export function EventAdminDashboard({
       const data = (await res.json()) as EventOverviewPayload & {
         error?: string;
       };
-      if (!res.ok) {
-        throw new Error(data.error || "Could not save teams.");
-      }
+      if (!res.ok) throw new Error(data.error || "Could not save teams.");
       setOverview(data);
       setDraftTeams(
         data.teams.map((t) => ({
@@ -544,9 +582,7 @@ export function EventAdminDashboard({
     const clamped = Math.max(2, Math.min(32, Math.round(targetCount)));
     setDraftTeams((prev) => {
       if (clamped === prev.length) return prev;
-      if (clamped < prev.length) {
-        return prev.slice(0, clamped);
-      }
+      if (clamped < prev.length) return prev.slice(0, clamped);
       const next = [...prev];
       while (next.length < clamped) {
         const idx = next.length;
@@ -578,32 +614,21 @@ export function EventAdminDashboard({
         overview?: EventOverviewPayload;
       };
       if (!res.ok) throw new Error(data.error || "Reset failed.");
-      if (data.overview) {
-        setOverview(data.overview);
-      } else {
-        await loadOverview(true);
-      }
+      if (data.overview) setOverview(data.overview);
+      else await loadOverview(true);
       showToast(
         "ok",
         pendingReset === "seed_sample"
-          ? "Seeded sample attendees with diverse random team assignment."
+          ? "Seeded 16 sample registrations in the Attendance section."
           : "Reset completed successfully."
       );
       setPendingReset(null);
+      if (pendingReset === "seed_sample") setTab("attendance");
     } catch (err) {
-      showToast(
-        "error",
-        err instanceof Error ? err.message : "Reset failed."
-      );
+      showToast("error", err instanceof Error ? err.message : "Reset failed.");
     } finally {
       setRunningReset(false);
     }
-  }
-
-  async function handleSignOut() {
-    const scope = overview?.authMode === "host" ? "all" : "pin";
-    await fetch(`/api/event/auth/logout?scope=${scope}`, { method: "POST" });
-    onLogout();
   }
 
   async function handleCopyUrl() {
@@ -622,10 +647,11 @@ export function EventAdminDashboard({
     total: 0,
     pending: 0,
     present: 0,
+    presentUnassigned: 0,
+    assigned: 0,
     absent: 0,
   };
   const maxTeamSize = overview?.settings.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE;
-  const requireAdmin = overview?.settings.requireAdminAttendance ?? false;
   const totalCapacity = teams.length * maxTeamSize;
 
   return (
@@ -665,39 +691,38 @@ export function EventAdminDashboard({
       />
 
       <main className="relative z-10 flex-1 page-wrap py-6 sm:py-8 space-y-6">
-        {/* Top Summary + Tabs */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        {/* Top Summary + 4 Dedicated Tabs */}
+        <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
           <div>
             <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-gold">
-              REIGNITE Event Control
+              REIGNITE Event Control · 3-Step Workflow
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ivory mt-1">
-              Attendance, Teams &amp; Scoreboard
+              Register → Mark Attendance → Form Teams
             </h1>
-            <p className="text-sm text-champagne/75 mt-1 flex flex-wrap items-center gap-2">
-              <span>
-                <strong className="text-gold">{counts.pending}</strong> pending
-              </span>
-              <span className="opacity-40">·</span>
-              <span>
-                <strong className="text-ok">{counts.present}</strong> present
-              </span>
-              <span className="opacity-40">·</span>
-              <span>
-                <strong className="text-no">{counts.absent}</strong> absent
-              </span>
-              <span className="opacity-40">·</span>
-              <span>
-                {teams.length} teams · {totalCapacity} cap ({maxTeamSize}/team)
-              </span>
-              <span className="opacity-40">·</span>
-              <span>
-                {requireAdmin ? "Admin approval gate ON" : "Instant rotation ON"}
-              </span>
+            <p className="text-sm text-champagne/75 mt-1">
+              {teams.length} teams configured · {totalCapacity} total seats ({maxTeamSize}/team) · auto-syncing registrations every 6s
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-card border border-gold/20 self-start">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-card border border-gold/20 self-start">
+            <button
+              type="button"
+              onClick={() => setTab("attendance")}
+              className={`h-9 px-3.5 rounded-lg font-display text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                tab === "attendance"
+                  ? "bg-gold/20 text-ivory border border-gold/40"
+                  : "text-champagne/75 hover:text-ivory"
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>Attendance</span>
+              {counts.pending > 0 ? (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-gold text-well font-mono text-[10px] font-bold leading-none">
+                  {counts.pending}
+                </span>
+              ) : null}
+            </button>
             <button
               type="button"
               onClick={() => setTab("teams")}
@@ -708,10 +733,10 @@ export function EventAdminDashboard({
               }`}
             >
               <Users className="w-4 h-4" />
-              <span>Attendance &amp; Teams</span>
-              {counts.pending > 0 ? (
-                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-gold text-well font-mono text-[10px] font-bold leading-none">
-                  {counts.pending}
+              <span>Teams ({teams.length})</span>
+              {counts.presentUnassigned > 0 ? (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-ok text-well font-mono text-[10px] font-bold leading-none">
+                  {counts.presentUnassigned}
                 </span>
               ) : null}
             </button>
@@ -742,6 +767,53 @@ export function EventAdminDashboard({
           </div>
         </div>
 
+        {/* Live 3-Step Pipeline Counters */}
+        <section className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="rounded-xl glass-amber-card border border-ivory/10 p-3.5">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-champagne/60">
+              1. Registered
+            </p>
+            <p className="font-mono text-2xl font-extrabold text-ivory mt-1">
+              {counts.total}
+            </p>
+          </div>
+          <div className="rounded-xl glass-amber-card border border-gold/25 p-3.5">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-gold">
+              Pending Check
+            </p>
+            <p className="font-mono text-2xl font-extrabold text-gold mt-1">
+              {counts.pending}
+            </p>
+          </div>
+          <div className="rounded-xl glass-amber-card border border-ok/30 p-3.5">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-ok">
+              2. Present (Ready)
+            </p>
+            <p className="font-mono text-2xl font-extrabold text-ok mt-1">
+              {counts.presentUnassigned}
+              <span className="text-xs font-medium text-champagne/55 ml-1">
+                / {counts.present}
+              </span>
+            </p>
+          </div>
+          <div className="rounded-xl glass-amber-card border border-ivory/15 p-3.5">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-champagne/75">
+              3. Allotted Teams
+            </p>
+            <p className="font-mono text-2xl font-extrabold text-ivory mt-1">
+              {counts.assigned}
+            </p>
+          </div>
+          <div className="rounded-xl glass-amber-card border border-no/25 p-3.5 col-span-2 md:col-span-1">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-no">
+              Absent
+            </p>
+            <p className="font-mono text-2xl font-extrabold text-no mt-1">
+              {counts.absent}
+            </p>
+          </div>
+        </section>
+
         {/* Toast Banner */}
         {banner ? (
           <div
@@ -769,234 +841,61 @@ export function EventAdminDashboard({
             <Loader2 className="w-6 h-6 text-gold animate-spin" />
             <p className="font-mono text-sm">Loading event data...</p>
           </div>
-        ) : tab === "teams" ? (
-          <div className="space-y-6">
-            {/* Pending Attendance Approval Bar */}
-            {counts.pending > 0 ? (
-              <section className="rounded-2xl bg-gold/10 border border-gold/45 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-gold/20 border border-gold/40 flex items-center justify-center shrink-0">
-                    <Clock className="w-5 h-5 text-gold" />
-                  </div>
-                  <div>
-                    <h2 className="font-display font-bold text-base sm:text-lg text-ivory">
-                      {counts.pending} student{counts.pending === 1 ? "" : "s"} waiting for attendance
-                    </h2>
-                    <p className="text-xs text-champagne/85 mt-0.5">
-                      Marking someone <strong className="text-ivory">Present</strong> automatically assigns a random diverse team (max {maxTeamSize} members).
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setStatusFilter("pending")}
-                    className="h-10 px-3 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold cursor-pointer"
-                  >
-                    View pending
-                  </button>
-                  <button
-                    type="button"
-                    disabled={approvingAll}
-                    onClick={() => void handleApproveAllPending()}
-                    className="h-10 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {approvingAll ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4" />
-                    )}
-                    <span>Mark all present</span>
-                  </button>
-                </div>
-              </section>
-            ) : null}
+        ) : tab === "attendance" ? (
+          <section className="space-y-4">
+            {/* Step 2 → Step 3 Action Bar */}
+            <div className="rounded-2xl bg-gold/10 border border-gold/40 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display font-bold text-lg text-ivory">
+                  Separate Attendance Section
+                </h2>
+                <p className="text-xs sm:text-sm text-champagne/85 mt-0.5">
+                  Everyone who registers appears below. Only students marked{" "}
+                  <strong className="text-ok">Present</strong> are allowed into teams when you click{" "}
+                  <strong className="text-ivory">Form Teams</strong>.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={approvingAll || counts.pending === 0}
+                  onClick={() => void handleApproveAllPending()}
+                  className="h-10 px-4 rounded-xl bg-void border border-ok/45 hover:bg-ok/15 text-ok text-xs sm:text-sm font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  {approvingAll ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>Mark all present ({counts.pending})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={formingTeams || counts.presentUnassigned === 0}
+                  onClick={() => void handleFormTeams(false)}
+                  className="btn-shimmer h-10 px-5 rounded-xl btn-amber-pill text-well text-xs sm:text-sm font-display font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  {formingTeams ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>Form Teams ({counts.presentUnassigned} ready)</span>
+                </button>
+              </div>
+            </div>
 
-            {/* Side-by-side Team Breakdown & Members Cards */}
-            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {teams.map((team) => {
-                const yearEntries = Object.entries(team.yearBreakdown).sort();
-                const branchEntries = Object.entries(team.branchBreakdown).sort(
-                  (a, b) => b[1] - a[1]
-                );
-                const teamMembers = (overview?.attendees ?? []).filter(
-                  (a) =>
-                    a.teamId === team.id && a.attendanceStatus === "present"
-                );
-                const isFull = team.memberCount >= maxTeamSize;
-                return (
-                  <div
-                    key={team.id}
-                    className={`rounded-2xl glass-amber-card overflow-hidden flex flex-col border ${
-                      isFull ? "border-gold/55" : "border-ivory/10"
-                    }`}
-                  >
-                    <div
-                      className="h-2 w-full"
-                      style={{ backgroundColor: team.colorHex }}
-                    />
-                    <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: team.colorHex }}
-                            />
-                            <h2 className="font-display font-bold text-lg text-ivory truncate">
-                              {team.name}
-                            </h2>
-                          </div>
-                          <p className="text-xs text-champagne/70 mt-0.5 truncate">
-                            {team.colorName}
-                            {team.tableLocation
-                              ? ` · ${team.tableLocation}`
-                              : ""}
-                          </p>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p
-                            className={`font-mono text-xl font-extrabold leading-none ${
-                              isFull ? "text-gold" : "text-ivory"
-                            }`}
-                          >
-                            {team.memberCount}
-                            <span className="text-xs font-medium text-champagne/55">
-                              /{maxTeamSize}
-                            </span>
-                          </p>
-                          <p className="font-mono text-[10px] uppercase tracking-wider text-champagne/60">
-                            {isFull ? "full" : "members"}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-void/70 border border-ivory/6">
-                        <span className="font-mono uppercase tracking-wider text-champagne/65">
-                          Score
-                        </span>
-                        <span className="font-mono font-bold text-gold text-sm">
-                          {team.score}
-                        </span>
-                      </div>
-
-                      {/* Department / Branch mix */}
-                      <div className="space-y-1">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
-                          By Branch
-                        </p>
-                        {branchEntries.length === 0 ? (
-                          <p className="text-xs text-champagne/40">No members yet</p>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {branchEntries.map(([br, cnt]) => (
-                              <span
-                                key={br}
-                                className="px-2 py-0.5 rounded-md bg-card border border-gold/18 font-mono text-[11px] text-champagne"
-                              >
-                                {br}:{" "}
-                                <strong className="text-ivory">{cnt}</strong>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Year mix */}
-                      <div className="space-y-1">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
-                          By Year
-                        </p>
-                        {yearEntries.length === 0 ? (
-                          <p className="text-xs text-champagne/40">—</p>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {yearEntries.map(([yr, cnt]) => (
-                              <span
-                                key={yr}
-                                className="px-2 py-0.5 rounded-md bg-card border border-ivory/10 font-mono text-[11px] text-champagne"
-                              >
-                                {yr.replace(" Year", "")}:{" "}
-                                <strong className="text-ivory">{cnt}</strong>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Inline Team Members List with Quick Move */}
-                      <div className="pt-2 border-t border-ivory/8 space-y-1.5 flex-1">
-                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
-                          Members ({teamMembers.length})
-                        </p>
-                        {teamMembers.length === 0 ? (
-                          <p className="text-xs text-champagne/40 italic">
-                            Waiting for check-ins
-                          </p>
-                        ) : (
-                          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                            {teamMembers.map((m) => (
-                              <div
-                                key={m.id}
-                                className="rounded-lg bg-void/65 border border-ivory/8 px-2.5 py-1.5 flex items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-ivory truncate">
-                                    {m.name}
-                                  </p>
-                                  <p className="font-mono text-[10px] text-champagne/60 truncate">
-                                    {m.regNumber} · {m.year.replace(" Year", "")} · {m.branch}
-                                  </p>
-                                </div>
-                                <select
-                                  aria-label={`Move ${m.name} to another team`}
-                                  value={m.teamId ?? team.id}
-                                  disabled={reassigningId === m.id}
-                                  onChange={(e) => {
-                                    if (e.target.value && e.target.value !== m.teamId) {
-                                      void handleReassign(m.id, e.target.value);
-                                    }
-                                  }}
-                                  className="h-7 px-1.5 rounded-md bg-card border border-gold/25 hover:border-gold text-[10px] font-mono text-ivory shrink-0 cursor-pointer disabled:opacity-50"
-                                  title="Move member"
-                                >
-                                  {teams.map((opt) => (
-                                    <option key={opt.id} value={opt.id}>
-                                      {opt.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </section>
-
-            {/* Attendance & Attendee List with Mark Present + Manual Reassignment */}
-            <section className="rounded-2xl glass-amber-card border border-ivory/10 overflow-hidden">
+            {/* Attendance Sheet Table */}
+            <div className="rounded-2xl glass-amber-card border border-ivory/10 overflow-hidden">
               <div className="p-4 sm:p-5 border-b border-ivory/10 flex flex-col gap-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display font-bold text-lg text-ivory">
-                      Attendance Sheet &amp; Team Assignments
-                    </h2>
-                    <p className="text-xs text-champagne/65">
-                      Showing {filteredAttendees.length} of {counts.total} registrations
-                    </p>
-                  </div>
-
-                  {/* Status Filter Pills */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
                         ["all", `All (${counts.total})`],
                         ["pending", `Pending (${counts.pending})`],
-                        ["present", `Present (${counts.present})`],
+                        ["ready", `Present · Ready (${counts.presentUnassigned})`],
+                        ["present", `All Present (${counts.present})`],
                         ["absent", `Absent (${counts.absent})`],
                       ] as Array<[StatusFilter, string]>
                     ).map(([id, label]) => (
@@ -1014,46 +913,30 @@ export function EventAdminDashboard({
                       </button>
                     ))}
                   </div>
-                </div>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                  <div className="relative flex-1">
+                  <div className="relative w-full sm:w-72">
                     <Search className="w-4 h-4 text-champagne/50 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
-                      placeholder="Search name, reg no, branch, team..."
+                      placeholder="Search name, reg no, branch..."
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      className="h-10 pl-9 pr-3 w-full rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory placeholder:text-champagne/45"
+                      className="h-9 pl-9 pr-3 w-full rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory placeholder:text-champagne/45"
                     />
                   </div>
-                  <select
-                    aria-label="Filter by team"
-                    value={teamFilter}
-                    onChange={(e) => setTeamFilter(e.target.value)}
-                    className="h-10 px-3 rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-sm text-ivory sm:w-56"
-                  >
-                    <option value="all">All teams</option>
-                    {teams.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.memberCount}/{maxTeamSize})
-                      </option>
-                    ))}
-                  </select>
                 </div>
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[880px]">
+                <table className="w-full text-left border-collapse min-w-[820px]">
                   <thead>
                     <tr className="border-b border-ivory/10 bg-void/50 font-mono text-[10px] uppercase tracking-[0.14em] text-champagne/65">
-                      <th className="py-3 px-4">Student</th>
+                      <th className="py-3 px-4">Name</th>
                       <th className="py-3 px-4">Reg No.</th>
                       <th className="py-3 px-4">Year / Branch</th>
-                      <th className="py-3 px-4">Attendance</th>
-                      <th className="py-3 px-4">Assigned Team</th>
                       <th className="py-3 px-4">Registered</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
+                      <th className="py-3 px-4">Attendance Status</th>
+                      <th className="py-3 px-4">Team</th>
+                      <th className="py-3 px-4 text-right">Mark Attendance</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-ivory/8 text-sm">
@@ -1061,11 +944,11 @@ export function EventAdminDashboard({
                       <tr>
                         <td
                           colSpan={7}
-                          className="py-10 text-center text-champagne/60"
+                          className="py-12 text-center text-champagne/60"
                         >
                           {counts.total === 0
-                            ? "No students have checked in yet. Share the /checkin QR code or seed sample data from Settings & QR."
-                            : "No attendees match your current filters."}
+                            ? "No registrations yet. Share the /checkin QR code or seed 16 sample students from Settings & QR."
+                            : "No registrations match your filter."}
                         </td>
                       </tr>
                     ) : (
@@ -1080,19 +963,25 @@ export function EventAdminDashboard({
                                 : "hover:bg-ivory/[0.03]"
                             }`}
                           >
-                            <td className="py-3 px-4 font-medium text-ivory">
+                            <td className="py-3 px-4 font-semibold text-ivory">
                               {att.name}
                             </td>
                             <td className="py-3 px-4 font-mono text-xs text-champagne">
                               {att.regNumber}
                             </td>
-                            <td className="py-3 px-4 text-champagne/85 text-xs">
+                            <td className="py-3 px-4 text-xs">
                               <span className="text-ivory font-medium">
                                 {att.branch}
                               </span>
                               <span className="block text-champagne/60">
                                 {att.year}
                               </span>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-champagne/65">
+                              {new Date(att.createdAt).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
                             </td>
                             <td className="py-3 px-4">
                               {att.attendanceStatus === "present" ? (
@@ -1113,49 +1002,32 @@ export function EventAdminDashboard({
                               )}
                             </td>
                             <td className="py-3 px-4">
-                              <div className="inline-flex items-center gap-2">
-                                {att.teamColorHex ? (
+                              {att.teamName ? (
+                                <span
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono text-[11px] font-bold text-ivory"
+                                  style={{
+                                    backgroundColor: `${att.teamColorHex ?? "#D1A450"}24`,
+                                    borderColor: `${att.teamColorHex ?? "#D1A450"}77`,
+                                  }}
+                                >
                                   <span
-                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    className="w-2 h-2 rounded-full shrink-0"
                                     style={{
-                                      backgroundColor: att.teamColorHex,
+                                      backgroundColor:
+                                        att.teamColorHex ?? "#D1A450",
                                     }}
                                   />
-                                ) : null}
-                                <select
-                                  aria-label={`Assign or move ${att.name}`}
-                                  value={att.teamId ?? ""}
-                                  disabled={reassigningId === att.id}
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      void handleReassign(
-                                        att.id,
-                                        e.target.value
-                                      );
-                                    }
-                                  }}
-                                  className="h-8 px-2 rounded-lg bg-void border border-gold/25 hover:border-gold focus:border-gold focus:outline-none text-xs text-ivory disabled:opacity-50 cursor-pointer"
-                                >
-                                  {!att.teamId ? (
-                                    <option value="">Unassigned</option>
-                                  ) : null}
-                                  {teams.map((t) => (
-                                    <option key={t.id} value={t.id}>
-                                      {t.name} ({t.colorName}) · {t.memberCount}
-                                      /{maxTeamSize}
-                                    </option>
-                                  ))}
-                                </select>
-                                {reassigningId === att.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 text-gold animate-spin" />
-                                ) : null}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs text-champagne/65">
-                              {new Date(att.createdAt).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
+                                  <span>{att.teamName}</span>
+                                </span>
+                              ) : att.attendanceStatus === "present" ? (
+                                <span className="font-mono text-[11px] text-champagne/65">
+                                  Ready for teams
+                                </span>
+                              ) : (
+                                <span className="font-mono text-[11px] text-champagne/35">
+                                  —
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-4">
                               <div className="flex items-center justify-end gap-1.5">
@@ -1170,7 +1042,7 @@ export function EventAdminDashboard({
                                         "present"
                                       )
                                     }
-                                    className="h-8 px-2.5 rounded-lg btn-amber-pill text-well font-display font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    className="h-8 px-2.5 rounded-lg bg-ok text-well font-display font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 hover:brightness-110"
                                   >
                                     {busyMark ? (
                                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -1191,8 +1063,7 @@ export function EventAdminDashboard({
                                         "absent"
                                       )
                                     }
-                                    className="h-8 px-2 rounded-lg bg-void border border-ivory/15 hover:border-no/60 text-champagne/70 hover:text-no font-mono text-[11px] cursor-pointer disabled:opacity-45"
-                                    title="Mark absent"
+                                    className="h-8 px-2 rounded-lg bg-void border border-ivory/15 hover:border-no/60 text-champagne/75 hover:text-no font-mono text-[11px] cursor-pointer disabled:opacity-45"
                                   >
                                     Absent
                                   </button>
@@ -1222,7 +1093,220 @@ export function EventAdminDashboard({
                   </tbody>
                 </table>
               </div>
+            </div>
+          </section>
+        ) : tab === "teams" ? (
+          <div className="space-y-6">
+            {/* Teams Formation Control Bar */}
+            <div className="rounded-2xl glass-amber-card border border-gold/35 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display font-bold text-lg text-ivory">
+                  Formed Teams ({teams.length} Teams · Max {maxTeamSize}/Team)
+                </h2>
+                <p className="text-xs sm:text-sm text-champagne/80 mt-0.5">
+                  {counts.assigned} assigned · {counts.presentUnassigned} present student(s) waiting to be allotted. Move anyone manually anytime.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={formingTeams || counts.present === 0}
+                  onClick={() => setConfirmReshuffle(true)}
+                  className="h-10 px-3.5 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-gold" />
+                  <span>Re-form all teams</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={formingTeams || counts.presentUnassigned === 0}
+                  onClick={() => void handleFormTeams(false)}
+                  className="btn-shimmer h-10 px-5 rounded-xl btn-amber-pill text-well text-xs sm:text-sm font-display font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  {formingTeams ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>Form Teams ({counts.presentUnassigned} ready)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Side-by-side Cards for All Teams (8 default!) */}
+            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {teams.map((team) => {
+                const yearEntries = Object.entries(team.yearBreakdown).sort();
+                const branchEntries = Object.entries(team.branchBreakdown).sort(
+                  (a, b) => b[1] - a[1]
+                );
+                const teamMembers = (overview?.attendees ?? []).filter(
+                  (a) =>
+                    a.teamId === team.id && a.attendanceStatus === "present"
+                );
+                const isFull = team.memberCount >= maxTeamSize;
+                return (
+                  <div
+                    key={team.id}
+                    className={`rounded-2xl glass-amber-card overflow-hidden flex flex-col border ${
+                      isFull ? "border-gold/55" : "border-ivory/10"
+                    }`}
+                  >
+                    <div
+                      className="h-2.5 w-full"
+                      style={{ backgroundColor: team.colorHex }}
+                    />
+                    <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: team.colorHex }}
+                            />
+                            <h3 className="font-display font-bold text-lg text-ivory truncate">
+                              {team.name}
+                            </h3>
+                          </div>
+                          <p className="text-xs text-champagne/70 mt-0.5 truncate">
+                            {team.colorName}
+                            {team.tableLocation
+                              ? ` · ${team.tableLocation}`
+                              : ""}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p
+                            className={`font-mono text-xl font-extrabold leading-none ${
+                              isFull ? "text-gold" : "text-ivory"
+                            }`}
+                          >
+                            {team.memberCount}
+                            <span className="text-xs font-medium text-champagne/55">
+                              /{maxTeamSize}
+                            </span>
+                          </p>
+                          <p className="font-mono text-[10px] uppercase tracking-wider text-champagne/60">
+                            {isFull ? "full" : "members"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-void/70 border border-ivory/6">
+                        <span className="font-mono uppercase tracking-wider text-champagne/65">
+                          Score
+                        </span>
+                        <span className="font-mono font-bold text-gold text-sm">
+                          {team.score}
+                        </span>
+                      </div>
+
+                      {branchEntries.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {branchEntries.map(([br, cnt]) => (
+                            <span
+                              key={br}
+                              className="px-1.5 py-0.5 rounded bg-card border border-gold/18 font-mono text-[10px] text-champagne"
+                            >
+                              {br}: <strong className="text-ivory">{cnt}</strong>
+                            </span>
+                          ))}
+                          {yearEntries.map(([yr, cnt]) => (
+                            <span
+                              key={yr}
+                              className="px-1.5 py-0.5 rounded bg-card border border-ivory/10 font-mono text-[10px] text-champagne"
+                            >
+                              {yr.replace(" Year", "")}:{" "}
+                              <strong className="text-ivory">{cnt}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {/* Inline Member List with Quick Move */}
+                      <div className="pt-2 border-t border-ivory/8 space-y-1.5 flex-1">
+                        {teamMembers.length === 0 ? (
+                          <p className="text-xs text-champagne/40 italic py-2">
+                            No members allotted yet
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                            {teamMembers.map((m) => (
+                              <div
+                                key={m.id}
+                                className="rounded-lg bg-void/65 border border-ivory/8 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-ivory truncate">
+                                    {m.name}
+                                  </p>
+                                  <p className="font-mono text-[10px] text-champagne/60 truncate">
+                                    {m.regNumber} · {m.year.replace(" Year", "")} · {m.branch}
+                                  </p>
+                                </div>
+                                <select
+                                  aria-label={`Move ${m.name} to another team`}
+                                  value={m.teamId ?? team.id}
+                                  disabled={reassigningId === m.id}
+                                  onChange={(e) => {
+                                    if (
+                                      e.target.value &&
+                                      e.target.value !== m.teamId
+                                    ) {
+                                      void handleReassign(m.id, e.target.value);
+                                    }
+                                  }}
+                                  className="h-7 px-1.5 rounded-md bg-card border border-gold/25 hover:border-gold text-[10px] font-mono text-ivory shrink-0 cursor-pointer disabled:opacity-50"
+                                >
+                                  {teams.map((opt) => (
+                                    <option key={opt.id} value={opt.id}>
+                                      {opt.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </section>
+
+            {/* Filterable Assigned Roster */}
+            <div className="rounded-2xl glass-amber-card border border-ivory/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-champagne/75">
+                Quick filter team roster in Attendance sheet:
+              </p>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Filter by team"
+                  value={teamFilter}
+                  onChange={(e) => {
+                    setTeamFilter(e.target.value);
+                    setStatusFilter("present");
+                    setTab("attendance");
+                  }}
+                  className="h-9 px-3 rounded-xl bg-void border border-gold/22 focus:border-gold focus:outline-none text-xs text-ivory"
+                >
+                  <option value="all">View full Attendance sheet</option>
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      Filter: {t.name} ({t.memberCount}/{maxTeamSize})
+                    </option>
+                  ))}
+                </select>
+                <a
+                  href="/api/event/admin/export"
+                  className="h-9 px-3 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV</span>
+                </a>
+              </div>
+            </div>
           </div>
         ) : tab === "scores" ? (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
@@ -1334,8 +1418,7 @@ export function EventAdminDashboard({
               </div>
             </div>
 
-            {/* Score History Log with Undo */}
-            <aside className="rounded-2xl glass-amber-card border border-ivory/10 flex flex-col max-h-[640px]">
+            <aside className="rounded-2xl glass-amber-card border border-ivory/10 flex flex-col max-h-[680px]">
               <div className="p-4 border-b border-ivory/10 flex items-center justify-between">
                 <h2 className="font-display font-bold text-base text-ivory">
                   Score History
@@ -1386,7 +1469,6 @@ export function EventAdminDashboard({
                         disabled={undoingLogId === log.id}
                         onClick={() => void handleUndoScore(log.id)}
                         className="h-8 px-2.5 rounded-lg bg-void border border-gold/25 hover:border-gold text-champagne hover:text-ivory text-xs font-mono inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-45"
-                        title="Undo this score entry"
                       >
                         {undoingLogId === log.id ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1403,42 +1485,17 @@ export function EventAdminDashboard({
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-            {/* Left 2 Columns: Workflow Rules + Editable Team Settings */}
             <div className="xl:col-span-2 space-y-6">
-              {/* Workflow & Team Cap Settings */}
-              <section className="rounded-2xl glass-amber-card border border-ivory/10 p-5 sm:p-6 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display font-bold text-xl text-ivory">
-                      Assignment Rules &amp; Workflow
-                    </h2>
-                    <p className="text-xs text-champagne/70 mt-0.5">
-                      Control the attendance gate, max team size, and cross-department diversity.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveWorkflowSettings()}
-                    disabled={savingSettings}
-                    className="h-9 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 self-start sm:self-auto"
+              {/* Team Capacity Rule */}
+              <section className="rounded-2xl glass-amber-card border border-ivory/10 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div className="space-y-1.5 flex-1">
+                  <label
+                    htmlFor="max-team-size"
+                    className="block font-mono text-[10px] uppercase tracking-wider text-gold"
                   >
-                    {savingSettings ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Save className="w-3.5 h-3.5" />
-                    )}
-                    <span>Save rules</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-2">
-                    <label
-                      htmlFor="max-team-size"
-                      className="block font-mono text-[10px] uppercase tracking-wider text-champagne/75"
-                    >
-                      Max Team Size
-                    </label>
+                    Max Team Size
+                  </label>
+                  <div className="flex items-center gap-3">
                     <input
                       id="max-team-size"
                       type="number"
@@ -1450,53 +1507,41 @@ export function EventAdminDashboard({
                           Math.max(2, Math.min(200, Number(e.target.value) || 8))
                         )
                       }
-                      className="w-full h-10 px-3 rounded-lg bg-card border border-gold/25 focus:border-gold focus:outline-none font-mono text-base text-ivory"
+                      className="w-28 h-10 px-3 rounded-lg bg-void border border-gold/25 focus:border-gold focus:outline-none font-mono text-base text-ivory"
                     />
-                    <p className="text-[11px] text-champagne/60">
-                      Total capacity: <strong className="text-ivory">{draftTeams.length * draftMaxSize}</strong> students ({draftTeams.length} teams × {draftMaxSize}). Rotation keeps teams balanced within ±1 and mixes Year/Branch.
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-2">
-                    <span className="block font-mono text-[10px] uppercase tracking-wider text-champagne/75">
-                      Assignment Timing
+                    <span className="text-xs text-champagne/75">
+                      Total capacity:{" "}
+                      <strong className="text-ivory">
+                        {draftTeams.length * draftMaxSize}
+                      </strong>{" "}
+                      students ({draftTeams.length} teams × {draftMaxSize})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setDraftRequireAdmin((v) => !v)}
-                      className={`w-full h-10 px-3 rounded-lg border font-display text-sm font-semibold inline-flex items-center justify-between cursor-pointer transition-colors ${
-                        !draftRequireAdmin
-                          ? "bg-ok/14 border-ok/45 text-ivory"
-                          : "bg-gold/18 border-gold/55 text-ivory"
-                      }`}
-                    >
-                      <span>
-                        {draftRequireAdmin
-                          ? "Admin gate ON · approve first"
-                          : "Instant assign on scan (Default)"}
-                      </span>
-                      <span
-                        className={`w-3 h-3 rounded-full ${
-                          !draftRequireAdmin ? "bg-ok" : "bg-gold"
-                        }`}
-                      />
-                    </button>
-                    <p className="text-[11px] text-champagne/60">
-                      When instant assign is ON, students see their team &amp; colour table right after submitting. No duplicates in either mode.
-                    </p>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveMaxSize()}
+                  disabled={savingSettings}
+                  className="h-10 px-4 rounded-xl btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingSettings ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save capacity</span>
+                </button>
               </section>
 
-              {/* Organiser Team Configuration */}
+              {/* Editable Teams (8 default + 12 colours) */}
               <section className="rounded-2xl glass-amber-card border border-ivory/10 p-5 sm:p-6 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display font-bold text-xl text-ivory">
-                      Team Settings (Editable)
+                      Team Settings ({draftTeams.length} Teams)
                     </h2>
                     <p className="text-xs text-champagne/70 mt-0.5">
-                      Configure team count (2–32), names, colours, and table locations anytime.
+                      8 default teams &amp; 12 colour presets included. Edit count (2–32), names, colours, and table locations anytime.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1677,10 +1722,9 @@ export function EventAdminDashboard({
                         </div>
                       </div>
 
-                      {/* Quick colour swatches */}
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono text-[10px] uppercase tracking-wider text-champagne/50 mr-1">
-                          Presets:
+                          Colours:
                         </span>
                         {TEAM_COLOR_PRESETS.map((p) => (
                           <button
@@ -1699,7 +1743,11 @@ export function EventAdminDashboard({
                                 )
                               )
                             }
-                            className="h-6 px-2 rounded-full border border-ivory/15 hover:border-ivory/50 inline-flex items-center gap-1 text-[10px] font-mono text-champagne cursor-pointer"
+                            className={`h-6 px-2 rounded-full border inline-flex items-center gap-1 text-[10px] font-mono cursor-pointer transition-colors ${
+                              t.colorHex.toUpperCase() === p.hex.toUpperCase()
+                                ? "border-ivory text-ivory bg-card"
+                                : "border-ivory/15 hover:border-ivory/50 text-champagne"
+                            }`}
                           >
                             <span
                               className="w-2.5 h-2.5 rounded-full"
@@ -1715,16 +1763,15 @@ export function EventAdminDashboard({
               </section>
             </div>
 
-            {/* Right Column: Check-in QR Code + Reset/Seed Utilities */}
             <div className="space-y-6">
               <section className="rounded-2xl glass-amber-card border border-ivory/10 p-5 space-y-4">
                 <div>
                   <h2 className="font-display font-bold text-lg text-ivory flex items-center gap-2">
                     <QrCode className="w-5 h-5 text-gold" />
-                    <span>Check-in QR Code</span>
+                    <span>Registration QR Code</span>
                   </h2>
                   <p className="text-xs text-champagne/70 mt-1">
-                    Project this at the entrance or download it for standees.
+                    Students scan this to register into the Attendance section.
                   </p>
                 </div>
 
@@ -1732,7 +1779,7 @@ export function EventAdminDashboard({
                   <div className="bg-ivory rounded-2xl p-3 max-w-[230px] mx-auto">
                     <img
                       src={qrDataUrl}
-                      alt="QR code for event check-in"
+                      alt="QR code for event registration"
                       className="w-full h-auto rounded-lg"
                     />
                   </div>
@@ -1766,7 +1813,7 @@ export function EventAdminDashboard({
                 {qrDataUrl ? (
                   <a
                     href={qrDataUrl}
-                    download="reignite-checkin-qr.png"
+                    download="reignite-registration-qr.png"
                     className="w-full h-10 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory text-xs font-display font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <Download className="w-3.5 h-3.5 text-gold" />
@@ -1782,7 +1829,7 @@ export function EventAdminDashboard({
                     <span>Seed &amp; Reset Utility</span>
                   </h2>
                   <p className="text-xs text-champagne/70 mt-1">
-                    Test balancing with sample students, or wipe test data before doors open.
+                    Test the full flow with 16 sample students or wipe test data before doors open.
                   </p>
                 </div>
 
@@ -1793,7 +1840,7 @@ export function EventAdminDashboard({
                     className="w-full h-10 px-3 rounded-xl bg-gold/12 border border-gold/35 hover:bg-gold/20 text-ivory text-xs font-display font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5 text-gold" />
-                    <span>Seed 12 sample attendees</span>
+                    <span>Seed 16 sample registrations</span>
                   </button>
                   <button
                     type="button"
@@ -1801,7 +1848,7 @@ export function EventAdminDashboard({
                     className="w-full h-10 px-3 rounded-xl bg-void border border-no/30 hover:border-no text-champagne hover:text-no text-xs font-display font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Users className="w-3.5 h-3.5" />
-                    <span>Clear attendees only</span>
+                    <span>Clear registrations only</span>
                   </button>
                   <button
                     type="button"
@@ -1826,7 +1873,57 @@ export function EventAdminDashboard({
         )}
       </main>
 
-      {/* Confirmation Modal */}
+      {/* Reshuffle Confirmation Modal */}
+      {confirmReshuffle ? (
+        <div
+          className="fixed inset-0 z-50 bg-void/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => !formingTeams && setConfirmReshuffle(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl glass-amber-card border border-ivory/15 p-6 space-y-4 animate-pop-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gold/18 border border-gold/45 text-gold flex items-center justify-center shrink-0">
+                <Shuffle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-display font-bold text-lg text-ivory">
+                  Re-form all teams from scratch?
+                </h3>
+                <p className="text-sm text-champagne/80 mt-1 leading-relaxed">
+                  Clears current assignments for all {counts.present} Present students and re-allots them evenly across the {teams.length} teams by size &amp; Year/Branch mix. Absent and Pending students remain excluded.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={formingTeams}
+                onClick={() => setConfirmReshuffle(false)}
+                className="h-10 px-4 rounded-xl bg-void border border-ivory/15 text-champagne hover:text-ivory text-sm font-display font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={formingTeams}
+                onClick={() => void handleFormTeams(true)}
+                className="h-10 px-4 rounded-xl btn-amber-pill text-well text-sm font-display font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {formingTeams ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Shuffle className="w-4 h-4" />
+                )}
+                <span>Re-form teams</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Reset / Seed Confirmation Modal */}
       {pendingReset ? (
         <div
           className="fixed inset-0 z-50 bg-void/80 backdrop-blur-md flex items-center justify-center p-4"

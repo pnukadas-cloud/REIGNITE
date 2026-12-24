@@ -161,26 +161,10 @@ async function run() {
     AS $fn$
     DECLARE
       v_reg TEXT := UPPER(TRIM(p_reg_number));
-      v_require_admin BOOLEAN := FALSE;
-      v_max_size INT := 8;
-      v_chosen_team_id TEXT := NULL;
-      v_team_count INT := 0;
       v_existing RECORD;
       v_inserted RECORD;
     BEGIN
       PERFORM pg_advisory_xact_lock(728391045);
-
-      SELECT es.require_admin_attendance, es.max_team_size
-      INTO v_require_admin, v_max_size
-      FROM event_settings es
-      WHERE es.id = 1;
-
-      IF v_require_admin IS NULL THEN
-        v_require_admin := FALSE;
-      END IF;
-      IF v_max_size IS NULL OR v_max_size < 2 THEN
-        v_max_size := 8;
-      END IF;
 
       SELECT
         a.id, a.name, a.reg_number, a.year, a.branch,
@@ -195,47 +179,6 @@ async function run() {
       LIMIT 1;
 
       IF FOUND THEN
-        IF v_existing.team_id IS NULL AND v_existing.attendance_status = 'pending' AND NOT v_require_admin THEN
-          SELECT COUNT(*)::int INTO v_team_count FROM teams;
-          IF v_team_count = 0 THEN
-            RAISE EXCEPTION 'NO_TEAMS_CONFIGURED';
-          END IF;
-          SELECT pick_diverse_team_id(v_existing.year, v_existing.branch, v_max_size)
-          INTO v_chosen_team_id;
-          IF v_chosen_team_id IS NULL THEN
-            RAISE EXCEPTION 'ALL_TEAMS_FULL';
-          END IF;
-          UPDATE attendees
-          SET attendance_status = 'present', team_id = v_chosen_team_id, marked_present_at = NOW()
-          WHERE id = v_existing.id
-          RETURNING
-            attendees.id, attendees.name, attendees.reg_number,
-            attendees.year, attendees.branch, attendees.attendance_status,
-            attendees.created_at, attendees.marked_present_at
-          INTO v_inserted;
-          RETURN QUERY
-          SELECT
-            TRUE,
-            v_inserted.id,
-            v_inserted.name,
-            v_inserted.reg_number,
-            v_inserted.year,
-            v_inserted.branch,
-            v_inserted.attendance_status,
-            v_inserted.created_at,
-            v_inserted.marked_present_at,
-            t.id,
-            t.name,
-            t.color_name,
-            t.color_hex,
-            t.table_location,
-            t.score,
-            t.sort_order
-          FROM teams t
-          WHERE t.id = v_chosen_team_id;
-          RETURN;
-        END IF;
-
         RETURN QUERY SELECT
           TRUE,
           v_existing.id,
@@ -256,54 +199,13 @@ async function run() {
         RETURN;
       END IF;
 
-      IF v_require_admin THEN
-        INSERT INTO attendees (
-          id, name, reg_number, year, branch,
-          attendance_status, team_id, marked_present_at
-        )
-        VALUES (
-          p_id, TRIM(p_name), v_reg, p_year, p_branch,
-          'pending', NULL, NULL
-        )
-        RETURNING
-          attendees.id, attendees.name, attendees.reg_number,
-          attendees.year, attendees.branch, attendees.attendance_status,
-          attendees.created_at, attendees.marked_present_at
-        INTO v_inserted;
-
-        RETURN QUERY SELECT
-          FALSE,
-          v_inserted.id,
-          v_inserted.name,
-          v_inserted.reg_number,
-          v_inserted.year,
-          v_inserted.branch,
-          v_inserted.attendance_status,
-          v_inserted.created_at,
-          v_inserted.marked_present_at,
-          NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::INT, NULL::INT;
-        RETURN;
-      END IF;
-
-      SELECT COUNT(*)::int INTO v_team_count FROM teams;
-      IF v_team_count = 0 THEN
-        RAISE EXCEPTION 'NO_TEAMS_CONFIGURED';
-      END IF;
-
-      SELECT pick_diverse_team_id(p_year, p_branch, v_max_size)
-      INTO v_chosen_team_id;
-
-      IF v_chosen_team_id IS NULL THEN
-        RAISE EXCEPTION 'ALL_TEAMS_FULL';
-      END IF;
-
       INSERT INTO attendees (
         id, name, reg_number, year, branch,
         attendance_status, team_id, marked_present_at
       )
       VALUES (
         p_id, TRIM(p_name), v_reg, p_year, p_branch,
-        'present', v_chosen_team_id, NOW()
+        'pending', NULL, NULL
       )
       RETURNING
         attendees.id, attendees.name, attendees.reg_number,
@@ -311,8 +213,7 @@ async function run() {
         attendees.created_at, attendees.marked_present_at
       INTO v_inserted;
 
-      RETURN QUERY
-      SELECT
+      RETURN QUERY SELECT
         FALSE,
         v_inserted.id,
         v_inserted.name,
@@ -322,15 +223,77 @@ async function run() {
         v_inserted.attendance_status,
         v_inserted.created_at,
         v_inserted.marked_present_at,
-        t.id,
-        t.name,
-        t.color_name,
-        t.color_hex,
-        t.table_location,
-        t.score,
-        t.sort_order
-      FROM teams t
-      WHERE t.id = v_chosen_team_id;
+        NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::TEXT, NULL::INT, NULL::INT;
+    END;
+    $fn$
+  `;
+
+  await sql`
+    CREATE OR REPLACE FUNCTION form_teams_for_present_atomic(
+      p_reshuffle BOOLEAN DEFAULT FALSE
+    )
+    RETURNS TABLE (
+      assigned_count INT,
+      skipped_full_count INT,
+      remaining_unassigned INT
+    )
+    LANGUAGE plpgsql
+    AS $fn$
+    DECLARE
+      v_max_size INT := 8;
+      v_team_count INT := 0;
+      v_assigned INT := 0;
+      v_skipped INT := 0;
+      v_remaining INT := 0;
+      v_chosen_team_id TEXT;
+      v_rec RECORD;
+    BEGIN
+      PERFORM pg_advisory_xact_lock(728391045);
+
+      SELECT es.max_team_size INTO v_max_size
+      FROM event_settings es
+      WHERE es.id = 1;
+      IF v_max_size IS NULL OR v_max_size < 2 THEN
+        v_max_size := 8;
+      END IF;
+
+      SELECT COUNT(*)::int INTO v_team_count FROM teams;
+      IF v_team_count = 0 THEN
+        RAISE EXCEPTION 'NO_TEAMS_CONFIGURED';
+      END IF;
+
+      IF p_reshuffle THEN
+        UPDATE attendees
+        SET team_id = NULL
+        WHERE attendance_status = 'present';
+      END IF;
+
+      FOR v_rec IN
+        SELECT a.id, a.year, a.branch
+        FROM attendees a
+        WHERE a.attendance_status = 'present'
+          AND a.team_id IS NULL
+        ORDER BY a.marked_present_at ASC NULLS LAST, a.created_at ASC, a.id ASC
+      LOOP
+        SELECT pick_diverse_team_id(v_rec.year, v_rec.branch, v_max_size)
+        INTO v_chosen_team_id;
+
+        IF v_chosen_team_id IS NULL THEN
+          v_skipped := v_skipped + 1;
+        ELSE
+          UPDATE attendees
+          SET team_id = v_chosen_team_id
+          WHERE id = v_rec.id;
+          v_assigned := v_assigned + 1;
+        END IF;
+      END LOOP;
+
+      SELECT COUNT(*)::int INTO v_remaining
+      FROM attendees a
+      WHERE a.attendance_status = 'present'
+        AND a.team_id IS NULL;
+
+      RETURN QUERY SELECT v_assigned, v_skipped, v_remaining;
     END;
     $fn$
   `;
@@ -447,13 +410,26 @@ async function run() {
     $fn$
   `;
 
-  const existingTeams = await sql`SELECT COUNT(*)::int AS cnt FROM teams`;
-  if ((existingTeams[0]?.cnt ?? 0) === 0) {
+  const existingTeamsRows = await sql`SELECT id FROM teams`;
+  const existingTeamIds = new Set(existingTeamsRows.map((r) => String(r.id)));
+  const shouldAddExtraDefaults =
+    existingTeamIds.size === 0 ||
+    (existingTeamIds.size === 4 &&
+      existingTeamIds.has("team-1") &&
+      existingTeamIds.has("team-2") &&
+      existingTeamIds.has("team-3") &&
+      existingTeamIds.has("team-4"));
+
+  if (shouldAddExtraDefaults) {
     const defaults = [
       ["team-1", "Team Binary", "Blue", "#2563EB", "Table A · Front Left", 0],
       ["team-2", "Team Cipher", "Gold", "#D1A450", "Table B · Front Right", 1],
       ["team-3", "Team Kernel", "Emerald", "#059669", "Table C · Back Left", 2],
       ["team-4", "Team Vector", "Crimson", "#DC2626", "Table D · Back Right", 3],
+      ["team-5", "Team Quantum", "Violet", "#7C3AED", "Table E · Mid Left", 4],
+      ["team-6", "Team Matrix", "Cyan", "#0891B2", "Table F · Mid Right", 5],
+      ["team-7", "Team Pulse", "Orange", "#EA580C", "Table G · Far Left", 6],
+      ["team-8", "Team Nova", "Rose", "#E11D48", "Table H · Far Right", 7],
     ];
     for (const [id, name, colorName, colorHex, tableLocation, sortOrder] of defaults) {
       await sql`

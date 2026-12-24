@@ -150,6 +150,8 @@ export async function getEventOverviewPayload(
 
   let pendingCount = 0;
   let presentCount = 0;
+  let presentUnassignedCount = 0;
+  let assignedCount = 0;
   let absentCount = 0;
 
   const attendees: EventAttendee[] = attendeeRows.map((row) => {
@@ -157,13 +159,19 @@ export async function getEventOverviewPayload(
     const attendanceStatus: AttendanceStatus =
       rawStatus === "pending" || rawStatus === "absent" ? rawStatus : "present";
 
-    if (attendanceStatus === "pending") pendingCount += 1;
-    else if (attendanceStatus === "present") presentCount += 1;
-    else absentCount += 1;
-
     const teamId = row.team_id ? String(row.team_id) : null;
     const year = String(row.year);
     const branch = String(row.branch);
+
+    if (attendanceStatus === "pending") {
+      pendingCount += 1;
+    } else if (attendanceStatus === "present") {
+      presentCount += 1;
+      if (teamId) assignedCount += 1;
+      else presentUnassignedCount += 1;
+    } else {
+      absentCount += 1;
+    }
 
     if (attendanceStatus === "present" && teamId) {
       const team = teamMap.get(teamId);
@@ -221,6 +229,8 @@ export async function getEventOverviewPayload(
       total: attendees.length,
       pending: pendingCount,
       present: presentCount,
+      presentUnassigned: presentUnassignedCount,
+      assigned: assignedCount,
       absent: absentCount,
     },
     totalAttendees: attendees.length,

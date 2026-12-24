@@ -107,7 +107,7 @@ export function CheckinPortal({
         const fresh = (await res.json()) as CheckinResult;
         setResult((prev) => {
           const justAssigned =
-            prev?.attendee.attendanceStatus !== "present" &&
+            !prev?.team &&
             fresh.attendee.attendanceStatus === "present" &&
             Boolean(fresh.team);
           if (justAssigned && fresh.team) {
@@ -380,6 +380,81 @@ export function CheckinPortal({
               </div>
             </div>
           </div>
+        ) : result && result.attendee.attendanceStatus === "present" && !result.team ? (
+          <div className="space-y-5 animate-pop-in">
+            <section className="rounded-3xl glass-amber-card border border-ok/45 p-6 sm:p-8 text-center space-y-5">
+              <div className="w-16 h-16 rounded-2xl bg-ok/15 border border-ok/45 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-8 h-8 text-ok" />
+              </div>
+
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-ok/14 border border-ok/40 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-ok">
+                  <span className="w-2 h-2 rounded-full bg-ok animate-pulse" />
+                  Attendance Marked Present
+                </span>
+                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-ivory">
+                  You&apos;re verified, {result.attendee.name}!
+                </h1>
+                <p className="text-sm text-champagne/85 leading-relaxed">
+                  You are marked <strong className="text-ok">Present</strong> and eligible for a team. As soon as the admin clicks <strong className="text-ivory">Form Teams</strong>, your team &amp; colour table will appear here automatically.
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-void/70 border border-ivory/10 p-4 grid grid-cols-2 gap-3 text-left text-xs">
+                <div>
+                  <span className="block font-mono uppercase tracking-[0.1em] text-champagne/55">
+                    Reg No.
+                  </span>
+                  <span className="font-mono font-bold text-ivory text-sm">
+                    {result.attendee.regNumber}
+                  </span>
+                </div>
+                <div>
+                  <span className="block font-mono uppercase tracking-[0.1em] text-champagne/55">
+                    Year
+                  </span>
+                  <span className="font-display font-bold text-ivory text-sm">
+                    {result.attendee.year}
+                  </span>
+                </div>
+                <div className="col-span-2">
+                  <span className="block font-mono uppercase tracking-[0.1em] text-champagne/55">
+                    Branch
+                  </span>
+                  <span className="font-display font-bold text-ivory text-sm">
+                    {result.attendee.branch}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={checkingStatus}
+                  onClick={() =>
+                    void pollStatus(result.attendee.regNumber, true)
+                  }
+                  className="h-11 rounded-xl btn-amber-pill text-well font-display font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${checkingStatus ? "animate-spin" : ""}`}
+                  />
+                  <span>Check team</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCheckAnother}
+                  className="h-11 rounded-xl bg-void border border-gold/25 hover:border-gold text-champagne hover:text-ivory font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Register another</span>
+                </button>
+              </div>
+              <p className="text-[11px] font-mono text-champagne/55">
+                Auto-checking every 3 seconds · keep this tab open
+              </p>
+            </section>
+          </div>
         ) : result && result.attendee.attendanceStatus === "pending" ? (
           <div className="space-y-5 animate-pop-in">
             <section className="rounded-3xl glass-amber-card border border-gold/40 p-6 sm:p-8 text-center space-y-5">
@@ -396,8 +471,7 @@ export function CheckinPortal({
                   Almost in, {result.attendee.name}!
                 </h1>
                 <p className="text-sm text-champagne/85 leading-relaxed">
-                  Your registration is recorded. As soon as the admin marks your attendance{" "}
-                  <strong className="text-ivory">Present</strong>, your team and table colour will appear here automatically.
+                  Your event registration is recorded. Wait at the desk for the admin to mark your attendance <strong className="text-ivory">Present</strong> — once teams are formed, your team &amp; colour table will appear here automatically.
                 </p>
               </div>
 
@@ -508,13 +582,13 @@ export function CheckinPortal({
           <div className="space-y-5 animate-fade-up">
             <div className="text-center space-y-2 px-1">
               <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-gold">
-                Event Check-In
+                Event Registration
               </p>
               <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-ivory leading-tight">
-                Claim your team
+                Register for the event
               </h1>
               <p className="text-sm text-champagne/85">
-                Fill in your details to mark attendance and get assigned to a balanced team with its colour table right away.
+                Enter your details once. After the admin marks your attendance Present and forms teams, your assigned team &amp; table colour will appear here.
               </p>
             </div>
 
@@ -648,11 +722,11 @@ export function CheckinPortal({
                 {submitting ? (
                   <>
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>Assigning your team...</span>
+                    <span>Registering...</span>
                   </>
                 ) : (
                   <>
-                    <span>Check In &amp; Get My Team</span>
+                    <span>Register Attendance</span>
                     <ArrowRight className="w-5 h-5" />
                   </>
                 )}

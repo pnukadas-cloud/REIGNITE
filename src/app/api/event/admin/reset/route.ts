@@ -21,6 +21,10 @@ const SAMPLE_ATTENDEES = [
   { name: "Priya Das", reg: "2023CS204", year: "2nd Year", branch: "CSE" },
   { name: "Siddharth Bose", reg: "2022CS305", year: "3rd Year", branch: "CSE" },
   { name: "Neha Gupta", reg: "2024CY104", year: "1st Year", branch: "CSE (Cyber Security)" },
+  { name: "Arjun Joshi", reg: "2023EE203", year: "2nd Year", branch: "EEE" },
+  { name: "Tanvi Rao", reg: "2022ME303", year: "3rd Year", branch: "Mechanical" },
+  { name: "Kabir Singh", reg: "2021CV403", year: "4th Year", branch: "Civil" },
+  { name: "Riya Kapoor", reg: "2024EC105", year: "1st Year", branch: "ECE" },
 ];
 
 export async function POST(req: Request) {
@@ -49,16 +53,9 @@ export async function POST(req: Request) {
       await sql`DELETE FROM score_logs`;
       await sql`UPDATE teams SET score = 0`;
     } else if (action === "seed_sample") {
-      const teamCheck = await sql`SELECT COUNT(*)::int AS cnt FROM teams`;
-      if (Number(teamCheck[0]?.cnt ?? 0) === 0) {
-        return NextResponse.json(
-          { error: "Configure at least one team before seeding sample attendees." },
-          { status: 409 }
-        );
-      }
       for (const s of SAMPLE_ATTENDEES) {
         const id = `att-demo-${crypto.randomBytes(4).toString("hex")}`;
-        const regRows = await sql`
+        await sql`
           SELECT * FROM register_attendee_atomic(
             ${id},
             ${s.name},
@@ -67,16 +64,6 @@ export async function POST(req: Request) {
             ${s.branch}
           )
         `;
-        const regRow = regRows[0];
-        if (regRow && String(regRow.attendee_status) === "pending") {
-          try {
-            await sql`SELECT * FROM mark_attendee_present_atomic(${String(regRow.attendee_id)})`;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes("ALL_TEAMS_FULL")) break;
-            throw err;
-          }
-        }
       }
     } else {
       return NextResponse.json(
