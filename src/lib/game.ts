@@ -72,7 +72,15 @@ interface RoomBaseSnapshot {
   localFetchedAtMs: number;
   questionStartedAtMs: number | null;
   questions: CachedQuestionItem[];
-  activePlayers: { id: string; nickname: string; avatar: string; score: number }[];
+  activePlayers: {
+    id: string;
+    nickname: string;
+    avatar: string;
+    score: number;
+    teamName?: string | null;
+    teamColorName?: string | null;
+    teamColorHex?: string | null;
+  }[];
   playerById: Map<string, RawPlayerSnap>;
   leaderboard: LeaderboardEntry[];
   lbIndexByPlayerId: Map<string, number>;
@@ -249,7 +257,7 @@ export async function getRoomState(
         getQuizQuestions(String(room.quiz_id)),
         sql`
           SELECT
-            id, nickname, avatar, score, streak, best_streak, last_delta, last_correct,
+            id, nickname, avatar, reg_number, score, streak, best_streak, last_delta, last_correct,
             last_response_ms, prev_rank, kicked, left_at
           FROM players
           WHERE room_pin = ${pin}
@@ -370,6 +378,62 @@ export async function getRoomState(
         }
       }
 
+      // Best-effort team lookup for the Host Lobby so players who checked into an
+      // event team display their allotted team badge directly beside their nickname.
+      const teamByPlayerId = new Map<
+        string,
+        { teamName: string; teamColorName: string; teamColorHex: string }
+      >();
+      if (isHost && activeRaw.length > 0) {
+        try {
+          const teamRows = await sql`
+            SELECT
+              a.reg_number,
+              a.name,
+              t.name AS team_name,
+              t.color_name AS team_color_name,
+              t.color_hex AS team_color_hex
+            FROM attendees a
+            JOIN teams t ON t.id = a.team_id
+            WHERE a.attendance_status = 'present' AND a.team_id IS NOT NULL
+          `;
+          const byReg = new Map<
+            string,
+            { teamName: string; teamColorName: string; teamColorHex: string }
+          >();
+          const byName = new Map<
+            string,
+            { teamName: string; teamColorName: string; teamColorHex: string }
+          >();
+          for (const tr of teamRows) {
+            const info = {
+              teamName: String(tr.team_name),
+              teamColorName: String(tr.team_color_name),
+              teamColorHex: String(tr.team_color_hex),
+            };
+            const rKey = String(tr.reg_number ?? "").trim().toUpperCase();
+            if (rKey) byReg.set(rKey, info);
+            const nKey = String(tr.name ?? "").trim().toLowerCase();
+            if (nKey) byName.set(nKey, info);
+          }
+          for (const p of playerRows) {
+            const pid = String(p.id);
+            const pReg = String(p.reg_number ?? "").trim().toUpperCase();
+            const pNickUpper = String(p.nickname ?? "").trim().toUpperCase();
+            const pNickLower = String(p.nickname ?? "").trim().toLowerCase();
+            const match =
+              (pReg ? byReg.get(pReg) : undefined) ??
+              byReg.get(pNickUpper) ??
+              byName.get(pNickLower);
+            if (match) {
+              teamByPlayerId.set(pid, match);
+            }
+          }
+        } catch {
+          // Ignore if event tables have not been initialized yet
+        }
+      }
+
       return {
         pin: String(room.pin),
         quizId: String(room.quiz_id),
@@ -384,12 +448,22 @@ export async function getRoomState(
         localFetchedAtMs,
         questionStartedAtMs,
         questions,
-        activePlayers: activeRaw.map((p) => ({
-          id: p.id,
-          nickname: p.nickname,
-          avatar: p.avatar,
-          score: p.score,
-        })),
+        activePlayers: activeRaw.map((p) => {
+          const team = teamByPlayerId.get(p.id);
+          return {
+            id: p.id,
+            nickname: p.nickname,
+            avatar: p.avatar,
+            score: p.score,
+            ...(team
+              ? {
+                  teamName: team.teamName,
+                  teamColorName: team.teamColorName,
+                  teamColorHex: team.teamColorHex,
+                }
+              : {}),
+          };
+        }),
         playerById,
         leaderboard,
         lbIndexByPlayerId,

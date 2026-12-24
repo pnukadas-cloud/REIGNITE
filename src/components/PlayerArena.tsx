@@ -43,6 +43,20 @@ const SAMPLE_HANDLES = [
   "NeuralSpark",
 ];
 
+const CHECKIN_STORAGE_KEY = "reignite_event_checkin_v1";
+
+function readStoredRegNumber(): string | undefined {
+  try {
+    const raw = window.localStorage.getItem(CHECKIN_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { attendee?: { regNumber?: string } };
+    const reg = parsed?.attendee?.regNumber?.trim();
+    return reg ? reg.toUpperCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function PlayerArena({ pin }: { pin: string }) {
   const [playerId, setPlayerId] = useState<string>("");
   const [nickname, setNickname] = useState<string>("");
@@ -78,7 +92,10 @@ export function PlayerArena({ pin }: { pin: string }) {
     void fetch(`/api/rooms/${pin}/join`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ existingPlayerId: savedId }),
+      body: JSON.stringify({
+        existingPlayerId: savedId,
+        regNumber: readStoredRegNumber(),
+      }),
     })
       .then(async (r) => {
         const d = (await r.json()) as {
@@ -182,7 +199,11 @@ export function PlayerArena({ pin }: { pin: string }) {
     const res = await fetch(`/api/rooms/${pin}/join`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nickname: trimmed, avatar }),
+      body: JSON.stringify({
+        nickname: trimmed,
+        avatar,
+        regNumber: readStoredRegNumber(),
+      }),
     });
     const data = (await res.json()) as {
       playerId?: string;

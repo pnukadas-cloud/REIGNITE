@@ -16,7 +16,12 @@ export async function POST(
       nickname?: string;
       avatar?: string;
       existingPlayerId?: string;
+      regNumber?: string;
     };
+    const normalizedReg =
+      typeof body.regNumber === "string"
+        ? body.regNumber.trim().replace(/\s+/g, "").toUpperCase().slice(0, 32) || null
+        : null;
 
     const sql = getSql();
     const roomRows = await sql`
@@ -53,7 +58,10 @@ export async function POST(
         }
         await sql`
           UPDATE players
-          SET left_at = NULL, last_seen_at = NOW()
+          SET
+            left_at = NULL,
+            last_seen_at = NOW(),
+            reg_number = COALESCE(${normalizedReg}::text, reg_number)
           WHERE id = ${body.existingPlayerId} AND room_pin = ${pin}
         `;
         if (existing[0].left_at) {
@@ -118,14 +126,19 @@ export async function POST(
       playerId = String(row.id);
       await sql`
         UPDATE players
-        SET nickname = ${nickname}, avatar = ${avatar}, left_at = NULL, last_seen_at = NOW()
+        SET
+          nickname = ${nickname},
+          avatar = ${avatar},
+          left_at = NULL,
+          last_seen_at = NOW(),
+          reg_number = COALESCE(${normalizedReg}::text, reg_number)
         WHERE id = ${playerId} AND room_pin = ${pin}
       `;
     } else {
       playerId = `p-${crypto.randomBytes(6).toString("hex")}`;
       await sql`
-        INSERT INTO players (id, room_pin, nickname, avatar, left_at, last_seen_at)
-        VALUES (${playerId}, ${pin}, ${nickname}, ${avatar}, NULL, NOW())
+        INSERT INTO players (id, room_pin, nickname, avatar, reg_number, left_at, last_seen_at)
+        VALUES (${playerId}, ${pin}, ${nickname}, ${avatar}, ${normalizedReg}, NULL, NOW())
       `;
     }
 

@@ -104,6 +104,7 @@ export async function ensureDatabase(): Promise<void> {
       await sql`ALTER TABLE players ADD COLUMN IF NOT EXISTS avatar TEXT NOT NULL DEFAULT 'bot'`;
       await sql`ALTER TABLE players ADD COLUMN IF NOT EXISTS left_at TIMESTAMPTZ`;
       await sql`ALTER TABLE players ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`;
+      await sql`ALTER TABLE players ADD COLUMN IF NOT EXISTS reg_number TEXT`;
       await sql`
         CREATE INDEX IF NOT EXISTS idx_players_room_score
         ON players (room_pin, score DESC, joined_at ASC)

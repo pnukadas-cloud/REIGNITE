@@ -85,7 +85,15 @@ export interface RoomStatePayload {
   fastestPlayer: { nickname: string; avatar: string; responseMs: number } | null;
   sparks: { id: string; nickname: string; avatar: string; kind: SparkKind }[];
   currentQuestion: SafeQuestionView | null;
-  players: { id: string; nickname: string; avatar: string; score: number }[];
+  players: {
+    id: string;
+    nickname: string;
+    avatar: string;
+    score: number;
+    teamName?: string | null;
+    teamColorName?: string | null;
+    teamColorHex?: string | null;
+  }[];
   leaderboard: LeaderboardEntry[];
   me?: {
     playerId: string;
