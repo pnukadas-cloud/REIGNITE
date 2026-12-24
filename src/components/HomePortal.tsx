@@ -96,16 +96,22 @@ export function HomePortal({
             <button type="button" onClick={focusPinInput} className={navLink}>
               Join
             </button>
+            <Link href="/checkin" className={navLink}>
+              Check-in
+            </Link>
+            <Link href="/scoreboard" className={navLink}>
+              Scoreboard
+            </Link>
             <button type="button" onClick={scrollToLineup} className={navLink}>
               {isHost ? "Host stage" : "Quizzes"}
             </button>
             {isHost ? (
               <>
+                <Link href="/admin/event" className={navLink}>
+                  Event admin
+                </Link>
                 <Link href="/builder" className={navLink}>
                   Quiz studio
-                </Link>
-                <Link href="/builder?import=1" className={navLink}>
-                  Import .xlsx
                 </Link>
               </>
             ) : null}

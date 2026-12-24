@@ -62,16 +62,33 @@ export function SiteFooter({ isHost }: { isHost: boolean }) {
                 </button>
               </li>
               <li>
+                <Link href="/checkin" className={footLink}>
+                  Event check-in
+                </Link>
+              </li>
+              <li>
+                <Link href="/scoreboard" className={footLink}>
+                  Live scoreboard
+                </Link>
+              </li>
+              <li>
                 <button type="button" onClick={scrollToLineup} className={footLink}>
                   {isHost ? "Host stage" : "Live quizzes"}
                 </button>
               </li>
               {isHost ? (
-                <li>
-                  <Link href="/builder" className={footLink}>
-                    Quiz studio
-                  </Link>
-                </li>
+                <>
+                  <li>
+                    <Link href="/admin/event" className={footLink}>
+                      Event admin
+                    </Link>
+                  </li>
+                  <li>
+                    <Link href="/builder" className={footLink}>
+                      Quiz studio
+                    </Link>
+                  </li>
+                </>
               ) : null}
             </ul>
           </div>
