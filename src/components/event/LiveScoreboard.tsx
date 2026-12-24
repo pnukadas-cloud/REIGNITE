@@ -215,7 +215,7 @@ export function LiveScoreboard({
 
   return (
     <div className="min-h-screen flex flex-col bg-hall relative isolate overflow-x-clip">
-      <StageBackdrop waves="stage" />
+      <StageBackdrop waves="mesh" />
 
       {/* Projector-clean header */}
       <header className="relative z-20 border-b border-gold/18 bg-hall/75 backdrop-blur-xl">
