@@ -52,6 +52,7 @@ export async function POST(req: Request) {
       await sql`DELETE FROM attendees`;
       await sql`DELETE FROM score_logs`;
       await sql`UPDATE teams SET score = 0`;
+      await sql`UPDATE event_settings SET scoreboard_live = FALSE, updated_at = NOW() WHERE id = 1`;
     } else if (action === "seed_sample") {
       for (const s of SAMPLE_ATTENDEES) {
         const id = `att-demo-${crypto.randomBytes(4).toString("hex")}`;

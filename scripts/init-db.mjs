@@ -44,15 +44,17 @@ async function run() {
       id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
       max_team_size INT NOT NULL DEFAULT 8 CHECK (max_team_size >= 2 AND max_team_size <= 200),
       require_admin_attendance BOOLEAN NOT NULL DEFAULT FALSE,
+      scoreboard_live BOOLEAN NOT NULL DEFAULT FALSE,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
   await sql`ALTER TABLE event_settings ALTER COLUMN require_admin_attendance SET DEFAULT FALSE`;
+  await sql`ALTER TABLE event_settings ADD COLUMN IF NOT EXISTS scoreboard_live BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`ALTER TABLE event_settings DROP CONSTRAINT IF EXISTS event_settings_max_team_size_check`;
   await sql`ALTER TABLE event_settings ADD CONSTRAINT event_settings_max_team_size_check CHECK (max_team_size >= 2 AND max_team_size <= 200)`;
   await sql`
-    INSERT INTO event_settings (id, max_team_size, require_admin_attendance)
-    VALUES (1, 8, FALSE)
+    INSERT INTO event_settings (id, max_team_size, require_admin_attendance, scoreboard_live)
+    VALUES (1, 8, FALSE, FALSE)
     ON CONFLICT (id) DO NOTHING
   `;
   await sql`

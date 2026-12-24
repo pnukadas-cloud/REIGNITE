@@ -107,6 +107,7 @@ export type AttendanceStatus = "pending" | "present" | "absent";
 export interface EventSettings {
   maxTeamSize: number;
   requireAdminAttendance: boolean;
+  scoreboardLive: boolean;
 }
 
 export interface EventTeam {
@@ -189,6 +190,8 @@ export interface ScoreboardPayload {
   recentLogs: ScoreLogEntry[];
   totalAttendees: number;
   maxTeamSize: number;
+  scoreboardLive: boolean;
+  unrankedTeamCount: number;
   updatedAt: string;
 }
 

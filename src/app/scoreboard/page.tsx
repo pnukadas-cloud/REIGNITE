@@ -22,6 +22,8 @@ export default async function ScoreboardPage() {
     recentLogs: [],
     totalAttendees: 0,
     maxTeamSize: 8,
+    scoreboardLive: false,
+    unrankedTeamCount: 0,
     updatedAt: new Date().toISOString(),
   };
 

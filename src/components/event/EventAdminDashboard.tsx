@@ -11,7 +11,9 @@ import {
   Copy,
   Database,
   Download,
+  EyeOff,
   Loader2,
+  Play,
   Plus,
   QrCode,
   RefreshCw,
@@ -143,6 +145,39 @@ export function EventAdminDashboard({
   const [customDeltas, setCustomDeltas] = useState<Record<string, string>>({});
   const [scoringTeamId, setScoringTeamId] = useState<string | null>(null);
   const [undoingLogId, setUndoingLogId] = useState<string | null>(null);
+  const [togglingScoreboard, setTogglingScoreboard] = useState(false);
+
+  async function handleToggleScoreboardLive(nextLive: boolean) {
+    setTogglingScoreboard(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/event/admin/scoreboard-live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ live: nextLive }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        overview?: EventOverviewPayload;
+      };
+      if (!res.ok) throw new Error(data.error || "Could not update scoreboard.");
+      if (data.overview) setOverview(data.overview);
+      else await loadOverview(true);
+      showToast(
+        "ok",
+        nextLive
+          ? "Scoreboard is now LIVE on /scoreboard (only teams with members are ranked & shown)."
+          : "Scoreboard hidden (Standby mode)."
+      );
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to toggle scoreboard."
+      );
+    } finally {
+      setTogglingScoreboard(false);
+    }
+  }
 
   // Settings state
   const [draftMaxSize, setDraftMaxSize] = useState<number>(
@@ -1311,6 +1346,55 @@ export function EventAdminDashboard({
         ) : tab === "scores" ? (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
             <div className="xl:col-span-2 space-y-4">
+              {/* Manual Start / Hide Scoreboard Bar */}
+              <div
+                className={`rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+                  overview?.settings.scoreboardLive
+                    ? "bg-ok/10 border-ok/40"
+                    : "bg-gold/10 border-gold/40"
+                }`}
+              >
+                <div>
+                  <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-champagne">
+                    {overview?.settings.scoreboardLive
+                      ? "Scoreboard is LIVE"
+                      : "Scoreboard is in Standby (Hidden)"}
+                  </p>
+                  <p className="text-xs sm:text-sm text-ivory/90 mt-0.5">
+                    {overview?.settings.scoreboardLive
+                      ? "Teams with 0 members are automatically marked Unranked and hidden on /scoreboard."
+                      : "Hidden before the quiz starts. Click Start Scoreboard when you are ready to show live rankings."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={togglingScoreboard}
+                  onClick={() =>
+                    void handleToggleScoreboardLive(
+                      !(overview?.settings.scoreboardLive ?? false)
+                    )
+                  }
+                  className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-display font-extrabold inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 ${
+                    overview?.settings.scoreboardLive
+                      ? "bg-void border border-no/45 text-no hover:bg-no/12"
+                      : "btn-amber-pill text-well"
+                  }`}
+                >
+                  {togglingScoreboard ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : overview?.settings.scoreboardLive ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Play className="w-4 h-4 fill-current" />
+                  )}
+                  <span>
+                    {overview?.settings.scoreboardLive
+                      ? "Hide Scoreboard"
+                      : "Start Scoreboard"}
+                  </span>
+                </button>
+              </div>
+
               <div className="rounded-2xl glass-amber-card border border-ivory/10 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
                 <label
                   htmlFor="admin-score-reason"
@@ -1353,6 +1437,11 @@ export function EventAdminDashboard({
                               {team.tableLocation
                                 ? ` · ${team.tableLocation}`
                                 : ""}
+                              {team.memberCount === 0 ? (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-card border border-ivory/15 font-mono text-[10px] text-champagne/65">
+                                  Unranked · hidden
+                                </span>
+                              ) : null}
                             </p>
                           </div>
                           <div className="score-cell rounded-xl px-3.5 py-2 text-2xl text-gold">

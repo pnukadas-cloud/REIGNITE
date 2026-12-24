@@ -5,15 +5,16 @@ import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Crown,
+  EyeOff,
   Loader2,
   Lock,
   Maximize2,
   Minimize2,
-  QrCode,
+  Play,
   RefreshCw,
   SlidersHorizontal,
+  Trophy,
   Undo2,
-  Users,
   X,
 } from "lucide-react";
 import { RoleHeader } from "@/components/RoleHeader";
@@ -57,10 +58,44 @@ export function LiveScoreboard({
   const [customDeltas, setCustomDeltas] = useState<Record<string, string>>({});
   const [scoringTeamId, setScoringTeamId] = useState<string | null>(null);
   const [undoingLogId, setUndoingLogId] = useState<string | null>(null);
+  const [togglingLive, setTogglingLive] = useState(false);
   const [drawerMsg, setDrawerMsg] = useState<{
     kind: "ok" | "error";
     text: string;
   } | null>(null);
+
+  async function handleToggleScoreboardLive(nextLive: boolean) {
+    setTogglingLive(true);
+    setLastError("");
+    try {
+      const res = await fetch("/api/event/admin/scoreboard-live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ live: nextLive }),
+      });
+      if (res.status === 401) {
+        setRoleSession(STUDENT_SESSION);
+        setLastError("Session expired. Please sign in again.");
+        return;
+      }
+      const json = (await res.json()) as {
+        error?: string;
+        scoreboard?: ScoreboardPayload;
+      };
+      if (!res.ok) throw new Error(json.error || "Failed to update scoreboard.");
+      if (json.scoreboard) {
+        setData(json.scoreboard);
+      } else {
+        await fetchScoreboard(true);
+      }
+    } catch (err) {
+      setLastError(
+        err instanceof Error ? err.message : "Could not toggle scoreboard."
+      );
+    } finally {
+      setTogglingLive(false);
+    }
+  }
 
   // Track recent score deltas for subtle pop badge animations
   const prevScoresRef = useRef<Map<string, number>>(
@@ -240,10 +275,16 @@ export function LiveScoreboard({
         }}
         rightActions={
           <div className="flex items-center gap-1.5">
-            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok/12 border border-ok/35 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ok">
-              <span className="w-1.5 h-1.5 rounded-full bg-ok animate-pulse" />
-              Live
-            </span>
+            {data.scoreboardLive ? (
+              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ok/12 border border-ok/35 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ok">
+                <span className="w-1.5 h-1.5 rounded-full bg-ok animate-pulse" />
+                Live
+              </span>
+            ) : (
+              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-card border border-gold/25 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-champagne/75">
+                Standby
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void fetchScoreboard(true)}
@@ -257,14 +298,41 @@ export function LiveScoreboard({
               />
             </button>
             {authorized ? (
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(true)}
-                className="h-9 px-3 rounded-lg btn-amber-pill text-well text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Scorekeeper</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={togglingLive}
+                  onClick={() =>
+                    void handleToggleScoreboardLive(!data.scoreboardLive)
+                  }
+                  className={`h-9 px-3 rounded-lg text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                    data.scoreboardLive
+                      ? "bg-card border border-no/40 text-no hover:bg-no/12"
+                      : "btn-amber-pill text-well"
+                  }`}
+                >
+                  {togglingLive ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : data.scoreboardLive ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {data.scoreboardLive ? "Hide" : "Start Scoreboard"}
+                  </span>
+                </button>
+                {data.scoreboardLive ? (
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(true)}
+                    className="h-9 px-3 rounded-lg bg-card border border-gold/35 hover:border-gold text-ivory text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-gold" />
+                    <span className="hidden sm:inline">Scorekeeper</span>
+                  </button>
+                ) : null}
+              </>
             ) : null}
             <button
               type="button"
@@ -285,34 +353,91 @@ export function LiveScoreboard({
 
       {/* Main Projector Board */}
       <main className="relative z-10 flex-1 page-wrap py-8 sm:py-12 flex flex-col justify-center gap-8 max-w-6xl mx-auto w-full">
-        <div className="text-center space-y-2">
-          <p className="font-mono text-xs sm:text-sm font-semibold uppercase tracking-[0.22em] text-gold">
-            REIGNITE Live Standings
-          </p>
-          <h1 className="font-poster uppercase text-4xl sm:text-6xl lg:text-7xl font-extrabold text-ivory tracking-tight leading-none">
-            Team Scoreboard
-          </h1>
-          {lastError ? (
-            <p className="font-mono text-xs text-no">{lastError}</p>
-          ) : null}
-        </div>
-
-        {data.teams.length === 0 ? (
-          <div className="rounded-3xl glass-amber-card border border-ivory/10 p-12 text-center text-champagne">
+        {!data.scoreboardLive ? (
+          <div className="max-w-xl mx-auto w-full rounded-3xl glass-amber-card border border-gold/30 p-8 sm:p-12 text-center space-y-5 animate-fade-up">
+            <div className="w-16 h-16 rounded-2xl bg-gold/14 border border-gold/40 flex items-center justify-center mx-auto">
+              <Trophy className="w-8 h-8 text-gold" />
+            </div>
+            <div className="space-y-2">
+              <p className="font-mono text-xs font-semibold uppercase tracking-[0.2em] text-gold">
+                Scoreboard Standby
+              </p>
+              <h1 className="font-poster uppercase text-3xl sm:text-5xl font-extrabold text-ivory leading-tight">
+                Not started yet
+              </h1>
+              <p className="text-sm sm:text-base text-champagne/80 leading-relaxed">
+                {authorized
+                  ? "The scoreboard is hidden before the quiz starts. Click below when you're ready to display live team rankings."
+                  : "Rankings will appear here live once the host starts the scoreboard."}
+              </p>
+            </div>
+            {lastError ? (
+              <p className="font-mono text-xs text-no">{lastError}</p>
+            ) : null}
             {authorized ? (
-              <>
-                No teams configured yet. Open{" "}
-                <Link href="/admin/event" className="text-gold underline">
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={togglingLive}
+                  onClick={() => void handleToggleScoreboardLive(true)}
+                  className="btn-shimmer h-12 px-7 rounded-xl btn-amber-pill text-well font-display font-extrabold text-base inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {togglingLive ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Play className="w-5 h-5 fill-current" />
+                  )}
+                  <span>Start Scoreboard</span>
+                </button>
+                <Link
+                  href="/admin/event"
+                  className="h-12 px-5 rounded-xl bg-void border border-gold/30 hover:border-gold text-champagne hover:text-ivory font-display font-semibold text-sm inline-flex items-center"
+                >
                   Event Admin
-                </Link>{" "}
-                to set up teams.
-              </>
+                </Link>
+              </div>
             ) : (
-              "Teams are being set up by the organisers. Check back shortly."
+              <p className="font-mono text-[11px] text-champagne/55">
+                Auto-checking every 3 seconds...
+              </p>
             )}
           </div>
         ) : (
-          <div className="space-y-4">
+          <>
+            <div className="text-center space-y-2">
+              <p className="font-mono text-xs sm:text-sm font-semibold uppercase tracking-[0.22em] text-gold">
+                REIGNITE Live Standings
+              </p>
+              <h1 className="font-poster uppercase text-4xl sm:text-6xl lg:text-7xl font-extrabold text-ivory tracking-tight leading-none">
+                Team Scoreboard
+              </h1>
+              {lastError ? (
+                <p className="font-mono text-xs text-no">{lastError}</p>
+              ) : null}
+              {data.unrankedTeamCount > 0 ? (
+                <p className="font-mono text-[11px] text-champagne/55">
+                  {data.unrankedTeamCount} empty team
+                  {data.unrankedTeamCount === 1 ? "" : "s"} unranked &amp; hidden
+                </p>
+              ) : null}
+            </div>
+
+            {data.teams.length === 0 ? (
+              <div className="rounded-3xl glass-amber-card border border-ivory/10 p-12 text-center text-champagne">
+                {authorized ? (
+                  <>
+                    No ranked teams yet — teams with 0 members are unranked and hidden. Open{" "}
+                    <Link href="/admin/event" className="text-gold underline">
+                      Event Admin
+                    </Link>{" "}
+                    to mark attendance and form teams.
+                  </>
+                ) : (
+                  "No ranked teams to display yet."
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
             {data.teams.map((team, index) => {
               const rank = index + 1;
               const isLeader = rank === 1 && team.score > 0;
@@ -454,6 +579,8 @@ export function LiveScoreboard({
             ))}
           </div>
         ) : null}
+          </>
+        )}
       </main>
 
       <footer className="relative z-10 page-wrap pb-5 flex items-center justify-between gap-3 font-mono text-[11px] text-champagne/55">

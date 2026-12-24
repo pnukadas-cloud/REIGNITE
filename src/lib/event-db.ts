@@ -15,7 +15,7 @@ export async function getEventSettings(): Promise<EventSettings> {
   await ensureEventDatabase();
   const sql = getSql();
   const rows = await sql`
-    SELECT max_team_size, require_admin_attendance
+    SELECT max_team_size, require_admin_attendance, scoreboard_live
     FROM event_settings
     WHERE id = 1
     LIMIT 1
@@ -27,6 +27,7 @@ export async function getEventSettings(): Promise<EventSettings> {
       row?.require_admin_attendance === undefined
         ? false
         : Boolean(row.require_admin_attendance),
+    scoreboardLive: Boolean(row?.scoreboard_live ?? false),
   };
 }
 
@@ -54,33 +55,48 @@ export async function getScoreboardPayload(): Promise<ScoreboardPayload> {
       ORDER BY sl.created_at DESC
       LIMIT 15
     `,
-    sql`SELECT COUNT(*)::int AS cnt FROM attendees WHERE attendance_status = 'present'`,
-    sql`SELECT max_team_size FROM event_settings WHERE id = 1 LIMIT 1`,
+    sql`SELECT COUNT(*)::int AS cnt FROM attendees WHERE attendance_status = 'present' AND team_id IS NOT NULL`,
+    sql`SELECT max_team_size, scoreboard_live FROM event_settings WHERE id = 1 LIMIT 1`,
   ]);
 
+  const scoreboardLive = Boolean(settingsRows[0]?.scoreboard_live ?? false);
+  const allMappedTeams = teamRows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    colorName: String(row.color_name),
+    colorHex: String(row.color_hex),
+    tableLocation: String(row.table_location ?? ""),
+    score: Number(row.score ?? 0),
+    sortOrder: Number(row.sort_order ?? 0),
+    memberCount: Number(row.member_count ?? 0),
+  }));
+
+  // Teams with 0 present members are UNRANKED and never displayed on the scoreboard.
+  const rankedTeams = allMappedTeams.filter((t) => t.memberCount > 0);
+  const unrankedTeamCount = allMappedTeams.length - rankedTeams.length;
+  const rankedTeamIds = new Set(rankedTeams.map((t) => t.id));
+
   return {
-    teams: teamRows.map((row) => ({
-      id: String(row.id),
-      name: String(row.name),
-      colorName: String(row.color_name),
-      colorHex: String(row.color_hex),
-      tableLocation: String(row.table_location ?? ""),
-      score: Number(row.score ?? 0),
-      sortOrder: Number(row.sort_order ?? 0),
-      memberCount: Number(row.member_count ?? 0),
-    })),
-    recentLogs: logRows.map((row) => ({
-      id: String(row.id),
-      teamId: String(row.team_id),
-      teamName: String(row.team_name),
-      teamColorName: String(row.team_color_name),
-      teamColorHex: String(row.team_color_hex),
-      delta: Number(row.delta ?? 0),
-      reason: String(row.reason ?? ""),
-      createdAt: new Date(String(row.created_at)).toISOString(),
-    })),
+    // Before the admin manually starts the scoreboard, never leak teams or scores publicly.
+    teams: scoreboardLive ? rankedTeams : [],
+    recentLogs: scoreboardLive
+      ? logRows
+          .filter((row) => rankedTeamIds.has(String(row.team_id)))
+          .map((row) => ({
+            id: String(row.id),
+            teamId: String(row.team_id),
+            teamName: String(row.team_name),
+            teamColorName: String(row.team_color_name),
+            teamColorHex: String(row.team_color_hex),
+            delta: Number(row.delta ?? 0),
+            reason: String(row.reason ?? ""),
+            createdAt: new Date(String(row.created_at)).toISOString(),
+          }))
+      : [],
     totalAttendees: Number(countRows[0]?.cnt ?? 0),
     maxTeamSize: Number(settingsRows[0]?.max_team_size ?? DEFAULT_MAX_TEAM_SIZE),
+    scoreboardLive,
+    unrankedTeamCount,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -123,7 +139,7 @@ export async function getEventOverviewPayload(
       LIMIT 40
     `,
     sql`
-      SELECT max_team_size, require_admin_attendance
+      SELECT max_team_size, require_admin_attendance, scoreboard_live
       FROM event_settings
       WHERE id = 1
       LIMIT 1
@@ -224,6 +240,7 @@ export async function getEventOverviewPayload(
         settingsRow?.require_admin_attendance === undefined
           ? false
           : Boolean(settingsRow.require_admin_attendance),
+      scoreboardLive: Boolean(settingsRow?.scoreboard_live ?? false),
     },
     counts: {
       total: attendees.length,
