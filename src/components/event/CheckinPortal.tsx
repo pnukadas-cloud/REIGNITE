@@ -511,10 +511,10 @@ export function CheckinPortal({
                 Event Check-In
               </p>
               <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-ivory leading-tight">
-                Mark your attendance
+                Claim your team
               </h1>
               <p className="text-sm text-champagne/85">
-                Enter your details once. Once confirmed present, your balanced diverse team &amp; table colour will appear here.
+                Fill in your details to mark attendance and get assigned to a balanced team with its colour table right away.
               </p>
             </div>
 
@@ -648,11 +648,11 @@ export function CheckinPortal({
                 {submitting ? (
                   <>
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    <span>Submitting...</span>
+                    <span>Assigning your team...</span>
                   </>
                 ) : (
                   <>
-                    <span>Submit Attendance</span>
+                    <span>Check In &amp; Get My Team</span>
                     <ArrowRight className="w-5 h-5" />
                   </>
                 )}
@@ -660,7 +660,7 @@ export function CheckinPortal({
 
               <p className="text-[11px] text-champagne/65 flex items-center justify-center gap-1.5 pt-1 text-center">
                 <ShieldCheck className="w-3.5 h-3.5 text-gold shrink-0" />
-                <span>Already registered? Re-entering your number recalls your status &amp; team.</span>
+                <span>Scanning twice gives your same assigned team — never a duplicate.</span>
               </p>
             </form>
           </div>

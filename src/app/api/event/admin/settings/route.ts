@@ -24,10 +24,10 @@ export async function PUT(req: Request) {
     if (
       !Number.isInteger(maxTeamSize) ||
       maxTeamSize < 2 ||
-      maxTeamSize > 50
+      maxTeamSize > 200
     ) {
       return NextResponse.json(
-        { error: "Max team size must be a whole number between 2 and 50." },
+        { error: "Max team size must be a whole number between 2 and 200." },
         { status: 400 }
       );
     }

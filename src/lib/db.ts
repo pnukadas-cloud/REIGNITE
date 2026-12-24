@@ -191,14 +191,17 @@ export async function ensureEventDatabase(): Promise<void> {
       await sql`
         CREATE TABLE IF NOT EXISTS event_settings (
           id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-          max_team_size INT NOT NULL DEFAULT 8 CHECK (max_team_size >= 2 AND max_team_size <= 50),
-          require_admin_attendance BOOLEAN NOT NULL DEFAULT TRUE,
+          max_team_size INT NOT NULL DEFAULT 8 CHECK (max_team_size >= 2 AND max_team_size <= 200),
+          require_admin_attendance BOOLEAN NOT NULL DEFAULT FALSE,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `;
+      await sql`ALTER TABLE event_settings ALTER COLUMN require_admin_attendance SET DEFAULT FALSE`;
+      await sql`ALTER TABLE event_settings DROP CONSTRAINT IF EXISTS event_settings_max_team_size_check`;
+      await sql`ALTER TABLE event_settings ADD CONSTRAINT event_settings_max_team_size_check CHECK (max_team_size >= 2 AND max_team_size <= 200)`;
       await sql`
         INSERT INTO event_settings (id, max_team_size, require_admin_attendance)
-        VALUES (1, 8, TRUE)
+        VALUES (1, 8, FALSE)
         ON CONFLICT (id) DO NOTHING
       `;
       await sql`
@@ -251,8 +254,9 @@ export async function ensureEventDatabase(): Promise<void> {
         ON score_logs (created_at DESC)
       `;
 
-      // Helper: picks a random team strictly below max_team_size that maximizes
-      // cross-department (branch) and cross-year diversity, breaking ties randomly.
+      // Helper: arrival-order stratified round-robin assignment.
+      // Guarantees every team stays balanced in total size (±1) AND attendee mix
+      // (Year + Branch, then Branch, then Year), breaking ties deterministically by team sort_order.
       await sql`
         CREATE OR REPLACE FUNCTION pick_diverse_team_id(
           p_year TEXT,
@@ -267,21 +271,23 @@ export async function ensureEventDatabase(): Promise<void> {
           LEFT JOIN attendees a
             ON a.team_id = t.id
            AND a.attendance_status = 'present'
-          GROUP BY t.id
+          GROUP BY t.id, t.sort_order
           HAVING COUNT(a.id) < p_max_team_size
           ORDER BY
+            COUNT(a.id) ASC,
+            COUNT(*) FILTER (WHERE a.year = p_year AND a.branch = p_branch) ASC,
             COUNT(*) FILTER (WHERE a.branch = p_branch) ASC,
             COUNT(*) FILTER (WHERE a.year = p_year) ASC,
-            COUNT(a.id) ASC,
-            random()
+            t.sort_order ASC,
+            t.id ASC
           LIMIT 1
         $fn$
       `;
 
       // Atomic registration function:
       // - Never duplicates an existing reg_number (returns existing status/team).
-      // - If require_admin_attendance = TRUE: saves as 'pending' with team_id = NULL.
-      // - If require_admin_attendance = FALSE: immediately assigns a diverse team (<= max_team_size).
+      // - If require_admin_attendance = FALSE (default): assigns a balanced team immediately.
+      // - If require_admin_attendance = TRUE: saves as 'pending' with team_id = NULL until admin approves.
       await sql`
         CREATE OR REPLACE FUNCTION register_attendee_atomic(
           p_id TEXT,
@@ -312,7 +318,7 @@ export async function ensureEventDatabase(): Promise<void> {
         AS $fn$
         DECLARE
           v_reg TEXT := UPPER(TRIM(p_reg_number));
-          v_require_admin BOOLEAN := TRUE;
+          v_require_admin BOOLEAN := FALSE;
           v_max_size INT := 8;
           v_chosen_team_id TEXT := NULL;
           v_team_count INT := 0;
@@ -321,9 +327,21 @@ export async function ensureEventDatabase(): Promise<void> {
         BEGIN
           PERFORM pg_advisory_xact_lock(728391045);
 
+          SELECT es.require_admin_attendance, es.max_team_size
+          INTO v_require_admin, v_max_size
+          FROM event_settings es
+          WHERE es.id = 1;
+
+          IF v_require_admin IS NULL THEN
+            v_require_admin := FALSE;
+          END IF;
+          IF v_max_size IS NULL OR v_max_size < 2 THEN
+            v_max_size := 8;
+          END IF;
+
           SELECT
             a.id, a.name, a.reg_number, a.year, a.branch,
-            a.attendance_status, a.created_at, a.marked_present_at,
+            a.attendance_status, a.team_id, a.created_at, a.marked_present_at,
             t.id AS t_id, t.name AS t_name, t.color_name AS t_color_name,
             t.color_hex AS t_color_hex, t.table_location AS t_table_location,
             t.score AS t_score, t.sort_order AS t_sort_order
@@ -334,6 +352,48 @@ export async function ensureEventDatabase(): Promise<void> {
           LIMIT 1;
 
           IF FOUND THEN
+            -- If student previously registered as 'pending' and instant mode is now active, assign them a team once.
+            IF v_existing.team_id IS NULL AND v_existing.attendance_status = 'pending' AND NOT v_require_admin THEN
+              SELECT COUNT(*)::int INTO v_team_count FROM teams;
+              IF v_team_count = 0 THEN
+                RAISE EXCEPTION 'NO_TEAMS_CONFIGURED';
+              END IF;
+              SELECT pick_diverse_team_id(v_existing.year, v_existing.branch, v_max_size)
+              INTO v_chosen_team_id;
+              IF v_chosen_team_id IS NULL THEN
+                RAISE EXCEPTION 'ALL_TEAMS_FULL';
+              END IF;
+              UPDATE attendees
+              SET attendance_status = 'present', team_id = v_chosen_team_id, marked_present_at = NOW()
+              WHERE id = v_existing.id
+              RETURNING
+                attendees.id, attendees.name, attendees.reg_number,
+                attendees.year, attendees.branch, attendees.attendance_status,
+                attendees.created_at, attendees.marked_present_at
+              INTO v_inserted;
+              RETURN QUERY
+              SELECT
+                TRUE,
+                v_inserted.id,
+                v_inserted.name,
+                v_inserted.reg_number,
+                v_inserted.year,
+                v_inserted.branch,
+                v_inserted.attendance_status,
+                v_inserted.created_at,
+                v_inserted.marked_present_at,
+                t.id,
+                t.name,
+                t.color_name,
+                t.color_hex,
+                t.table_location,
+                t.score,
+                t.sort_order
+              FROM teams t
+              WHERE t.id = v_chosen_team_id;
+              RETURN;
+            END IF;
+
             RETURN QUERY SELECT
               TRUE,
               v_existing.id,
@@ -352,18 +412,6 @@ export async function ensureEventDatabase(): Promise<void> {
               v_existing.t_score,
               v_existing.t_sort_order;
             RETURN;
-          END IF;
-
-          SELECT es.require_admin_attendance, es.max_team_size
-          INTO v_require_admin, v_max_size
-          FROM event_settings es
-          WHERE es.id = 1;
-
-          IF v_require_admin IS NULL THEN
-            v_require_admin := TRUE;
-          END IF;
-          IF v_max_size IS NULL OR v_max_size < 2 THEN
-            v_max_size := 8;
           END IF;
 
           IF v_require_admin THEN

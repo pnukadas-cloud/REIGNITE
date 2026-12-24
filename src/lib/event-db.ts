@@ -25,7 +25,7 @@ export async function getEventSettings(): Promise<EventSettings> {
     maxTeamSize: Number(row?.max_team_size ?? DEFAULT_MAX_TEAM_SIZE),
     requireAdminAttendance:
       row?.require_admin_attendance === undefined
-        ? true
+        ? false
         : Boolean(row.require_admin_attendance),
   };
 }
@@ -214,7 +214,7 @@ export async function getEventOverviewPayload(
       maxTeamSize: Number(settingsRow?.max_team_size ?? DEFAULT_MAX_TEAM_SIZE),
       requireAdminAttendance:
         settingsRow?.require_admin_attendance === undefined
-          ? true
+          ? false
           : Boolean(settingsRow.require_admin_attendance),
     },
     counts: {

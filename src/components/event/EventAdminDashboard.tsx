@@ -146,7 +146,7 @@ export function EventAdminDashboard({
     initialOverview?.settings.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE
   );
   const [draftRequireAdmin, setDraftRequireAdmin] = useState<boolean>(
-    initialOverview?.settings.requireAdminAttendance ?? true
+    initialOverview?.settings.requireAdminAttendance ?? false
   );
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -540,6 +540,29 @@ export function EventAdminDashboard({
     setDraftTeams((prev) => prev.filter((_, i) => i !== idx));
   }
 
+  function setDraftTeamCount(targetCount: number) {
+    const clamped = Math.max(2, Math.min(32, Math.round(targetCount)));
+    setDraftTeams((prev) => {
+      if (clamped === prev.length) return prev;
+      if (clamped < prev.length) {
+        return prev.slice(0, clamped);
+      }
+      const next = [...prev];
+      while (next.length < clamped) {
+        const idx = next.length;
+        const preset = TEAM_COLOR_PRESETS[idx % TEAM_COLOR_PRESETS.length];
+        next.push({
+          id: `team-${Date.now().toString(36)}-${idx}`,
+          name: `Team ${idx + 1}`,
+          colorName: preset.name,
+          colorHex: preset.hex,
+          tableLocation: `Table ${String.fromCharCode(65 + (idx % 26))}`,
+        });
+      }
+      return next;
+    });
+  }
+
   async function confirmResetAction() {
     if (!pendingReset) return;
     setRunningReset(true);
@@ -602,7 +625,8 @@ export function EventAdminDashboard({
     absent: 0,
   };
   const maxTeamSize = overview?.settings.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE;
-  const requireAdmin = overview?.settings.requireAdminAttendance ?? true;
+  const requireAdmin = overview?.settings.requireAdminAttendance ?? false;
+  const totalCapacity = teams.length * maxTeamSize;
 
   return (
     <div className="min-h-screen flex flex-col bg-hall relative isolate overflow-x-clip">
@@ -664,11 +688,11 @@ export function EventAdminDashboard({
               </span>
               <span className="opacity-40">·</span>
               <span>
-                {teams.length} teams (max {maxTeamSize}/team)
+                {teams.length} teams · {totalCapacity} cap ({maxTeamSize}/team)
               </span>
               <span className="opacity-40">·</span>
               <span>
-                {requireAdmin ? "Admin gate ON" : "Auto-assign ON"}
+                {requireAdmin ? "Admin approval gate ON" : "Instant rotation ON"}
               </span>
             </p>
           </div>
@@ -788,12 +812,16 @@ export function EventAdminDashboard({
               </section>
             ) : null}
 
-            {/* Side-by-side Team Breakdown Cards */}
+            {/* Side-by-side Team Breakdown & Members Cards */}
             <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {teams.map((team) => {
                 const yearEntries = Object.entries(team.yearBreakdown).sort();
                 const branchEntries = Object.entries(team.branchBreakdown).sort(
                   (a, b) => b[1] - a[1]
+                );
+                const teamMembers = (overview?.attendees ?? []).filter(
+                  (a) =>
+                    a.teamId === team.id && a.attendanceStatus === "present"
                 );
                 const isFull = team.memberCount >= maxTeamSize;
                 return (
@@ -838,7 +866,7 @@ export function EventAdminDashboard({
                             </span>
                           </p>
                           <p className="font-mono text-[10px] uppercase tracking-wider text-champagne/60">
-                            {isFull ? "full" : "present"}
+                            {isFull ? "full" : "members"}
                           </p>
                         </div>
                       </div>
@@ -855,7 +883,7 @@ export function EventAdminDashboard({
                       {/* Department / Branch mix */}
                       <div className="space-y-1">
                         <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
-                          By Branch (Diverse Mix)
+                          By Branch
                         </p>
                         {branchEntries.length === 0 ? (
                           <p className="text-xs text-champagne/40">No members yet</p>
@@ -891,6 +919,54 @@ export function EventAdminDashboard({
                                 {yr.replace(" Year", "")}:{" "}
                                 <strong className="text-ivory">{cnt}</strong>
                               </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Inline Team Members List with Quick Move */}
+                      <div className="pt-2 border-t border-ivory/8 space-y-1.5 flex-1">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-champagne/55">
+                          Members ({teamMembers.length})
+                        </p>
+                        {teamMembers.length === 0 ? (
+                          <p className="text-xs text-champagne/40 italic">
+                            Waiting for check-ins
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                            {teamMembers.map((m) => (
+                              <div
+                                key={m.id}
+                                className="rounded-lg bg-void/65 border border-ivory/8 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-ivory truncate">
+                                    {m.name}
+                                  </p>
+                                  <p className="font-mono text-[10px] text-champagne/60 truncate">
+                                    {m.regNumber} · {m.year.replace(" Year", "")} · {m.branch}
+                                  </p>
+                                </div>
+                                <select
+                                  aria-label={`Move ${m.name} to another team`}
+                                  value={m.teamId ?? team.id}
+                                  disabled={reassigningId === m.id}
+                                  onChange={(e) => {
+                                    if (e.target.value && e.target.value !== m.teamId) {
+                                      void handleReassign(m.id, e.target.value);
+                                    }
+                                  }}
+                                  className="h-7 px-1.5 rounded-md bg-card border border-gold/25 hover:border-gold text-[10px] font-mono text-ivory shrink-0 cursor-pointer disabled:opacity-50"
+                                  title="Move member"
+                                >
+                                  {teams.map((opt) => (
+                                    <option key={opt.id} value={opt.id}>
+                                      {opt.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
                             ))}
                           </div>
                         )}
@@ -1367,46 +1443,46 @@ export function EventAdminDashboard({
                       id="max-team-size"
                       type="number"
                       min={2}
-                      max={50}
+                      max={200}
                       value={draftMaxSize}
                       onChange={(e) =>
                         setDraftMaxSize(
-                          Math.max(2, Math.min(50, Number(e.target.value) || 8))
+                          Math.max(2, Math.min(200, Number(e.target.value) || 8))
                         )
                       }
                       className="w-full h-10 px-3 rounded-lg bg-card border border-gold/25 focus:border-gold focus:outline-none font-mono text-base text-ivory"
                     />
                     <p className="text-[11px] text-champagne/60">
-                      Default is 8. Smaller teams are allowed whenever total attendees aren&apos;t divisible evenly.
+                      Total capacity: <strong className="text-ivory">{draftTeams.length * draftMaxSize}</strong> students ({draftTeams.length} teams × {draftMaxSize}). Rotation keeps teams balanced within ±1 and mixes Year/Branch.
                     </p>
                   </div>
 
                   <div className="rounded-xl bg-void/75 border border-ivory/10 p-4 space-y-2">
                     <span className="block font-mono text-[10px] uppercase tracking-wider text-champagne/75">
-                      Admin Attendance Gate
+                      Assignment Timing
                     </span>
                     <button
                       type="button"
                       onClick={() => setDraftRequireAdmin((v) => !v)}
                       className={`w-full h-10 px-3 rounded-lg border font-display text-sm font-semibold inline-flex items-center justify-between cursor-pointer transition-colors ${
-                        draftRequireAdmin
-                          ? "bg-gold/18 border-gold/55 text-ivory"
-                          : "bg-card border-ivory/15 text-champagne"
+                        !draftRequireAdmin
+                          ? "bg-ok/14 border-ok/45 text-ivory"
+                          : "bg-gold/18 border-gold/55 text-ivory"
                       }`}
                     >
                       <span>
                         {draftRequireAdmin
-                          ? "ON · Admin marks Present first"
-                          : "OFF · Instant team on scan"}
+                          ? "Admin gate ON · approve first"
+                          : "Instant assign on scan (Default)"}
                       </span>
                       <span
                         className={`w-3 h-3 rounded-full ${
-                          draftRequireAdmin ? "bg-ok" : "bg-champagne/40"
+                          !draftRequireAdmin ? "bg-ok" : "bg-gold"
                         }`}
                       />
                     </button>
                     <p className="text-[11px] text-champagne/60">
-                      Both modes avoid duplicates and assign random diverse teams (no same-department clustering).
+                      When instant assign is ON, students see their team &amp; colour table right after submitting. No duplicates in either mode.
                     </p>
                   </div>
                 </div>
@@ -1423,7 +1499,21 @@ export function EventAdminDashboard({
                       Configure team count (2–32), names, colours, and table locations anytime.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-xl bg-void border border-gold/25 text-xs font-mono text-champagne">
+                      <span>Teams:</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={32}
+                        value={draftTeams.length}
+                        onChange={(e) =>
+                          setDraftTeamCount(Number(e.target.value) || 2)
+                        }
+                        className="w-12 bg-transparent text-ivory font-bold text-center focus:outline-none"
+                        aria-label="Number of teams"
+                      />
+                    </label>
                     <button
                       type="button"
                       onClick={addDraftTeam}
